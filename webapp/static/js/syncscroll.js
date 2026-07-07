@@ -15,6 +15,7 @@ export class SyncScroll {
       b: this.#idMap(anchorsB),
     };
     this.pending = { a: false, b: false };
+    this.pausedUntil = 0;
 
     for (const side of ['a', 'b']) {
       panes[side].container.addEventListener('scroll', () => this.#onScroll(side), { passive: true });
@@ -32,8 +33,18 @@ export class SyncScroll {
     if (enabled) this.#align('a'); // snap the other pane on enable
   }
 
+  /**
+   * Ignore scroll events for a short window. Called before programmatic
+   * navigation (dashboard/highlight clicks) which positions BOTH panes
+   * precisely — anchor-based re-alignment must not override that.
+   */
+  pauseFor(ms = 600) {
+    this.pausedUntil = performance.now() + ms;
+  }
+
   #onScroll(side) {
     if (!this.enabled) return;
+    if (performance.now() < this.pausedUntil) return;
     if (this.suppress[side] > 0) { this.suppress[side]--; return; }
     if (this.pending[side]) return;
     this.pending[side] = true;

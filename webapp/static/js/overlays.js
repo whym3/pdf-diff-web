@@ -20,6 +20,7 @@ export class OverlayManager {
     this.panes = panes;                  // {a: PdfPane, b: PdfPane}
     this.manifest = manifest;
     this.onHighlightClick = onHighlightClick;
+    this.beforeScroll = null;   // hook: called before programmatic navigation
     this.byPage = { a: new Map(), b: new Map() };  // page -> [{rect, changeId, color}]
     this.builtPages = { a: new Set(), b: new Set() };
 
@@ -69,11 +70,15 @@ export class OverlayManager {
   navigateTo(changeId, sides) {
     const change = this.changeById.get(changeId);
     if (!change) return;
+    if (this.beforeScroll) this.beforeScroll();
     for (const side of sides) {
       const pane = this.panes[side];
       const payload = change[side];
       if (payload && payload.rects.length) {
-        const r = payload.rects[0];
+        // topmost rect in document order, not merely first in reading order
+        const r = payload.rects.reduce((best, x) =>
+          (x.page < best.page || (x.page === best.page && x.y0 < best.y0)) ? x : best,
+          payload.rects[0]);
         pane.scrollToPoint(r.page, r.y0);
       } else {
         const anchor = change[`anchor_${side}`] || { page: 0, y: 0 };

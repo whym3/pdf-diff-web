@@ -67,6 +67,8 @@ async function startViewer(jobId) {
 
   // --- sync scroll ----------------------------------------------------------
   const sync = new SyncScroll(panes, anchorsA, anchorsB);
+  // pause sync while dashboard/highlight clicks position both panes precisely
+  overlays.beforeScroll = () => sync.pauseFor(600);
   const chkSync = document.getElementById('chk-sync');
   chkSync.addEventListener('change', () => sync.setEnabled(chkSync.checked));
 
