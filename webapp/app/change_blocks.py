@@ -4,11 +4,21 @@ Builds the change dashboard payload from aligned word lists + opcodes:
   - sync-scroll anchors: downsampled unique_id -> (page, y) maps
 """
 
+import difflib
+
 from .diff_engine import merge_line_rects
 
 SNIPPET_HEAD = 8
 SNIPPET_TAIL = 4
 ANCHOR_Y_BAND_PT = 30
+# above this many moved words per side, skip fine-grained move pairing
+MAX_MOVE_PAIR_WORDS = 30000
+
+_QUOTE_MAP = str.maketrans({"‘": "'", "’": "'", "ʼ": "'", "“": '"', "”": '"'})
+
+
+def _norm_word(text):
+    return text.translate(_QUOTE_MAP).lower()
 
 
 def _snippet(words):
@@ -58,8 +68,59 @@ def _anchor_near(words, index):
     return {"page": 0, "y": 0}
 
 
-def _norm_text(words):
-    return " ".join(w["text"] for w in words).strip().lower()
+def _pair_moved_blocks(blocks, words_a, words_b):
+    """
+    Word-level pairing of moved text. git's --color-moved flags moved words
+    on each side but carries no source<->destination association, and the two
+    sides are often blocked differently (a paragraph moved in one piece can
+    arrive split around an edit). So: sequence-match the full moved-out word
+    stream against the moved-in word stream, then give every moved-in block
+    the exact source words (rects) its content came from.
+
+    Returns the ids of moved-out blocks whose content is (mostly) accounted
+    for by paired moved-in blocks — those are dropped as standalone entries.
+    """
+    outs = [b for b in blocks if b["type"] == "moved" and b["moved_side"] == "a"]
+    ins = [b for b in blocks if b["type"] == "moved" and b["moved_side"] == "b"]
+    removed = set()
+    if not outs or not ins:
+        return removed
+
+    a_idx = [i for blk in outs for i in range(*blk["_a_range"])]
+    b_idx = [i for blk in ins for i in range(*blk["_b_range"])]
+    if max(len(a_idx), len(b_idx)) > MAX_MOVE_PAIR_WORDS:
+        return removed
+
+    seq_a = [_norm_word(words_a[i]["text"]) for i in a_idx]
+    seq_b = [_norm_word(words_b[i]["text"]) for i in b_idx]
+    sm = difflib.SequenceMatcher(None, seq_a, seq_b, autojunk=False)
+    b2a = {}
+    for m in sm.get_matching_blocks():
+        for k in range(m.size):
+            b2a[m.b + k] = m.a + k
+
+    claimed = set()
+    pos = 0
+    for blk in ins:
+        n = blk["_b_range"][1] - blk["_b_range"][0]
+        matched = sorted(a_idx[b2a[p]] for p in range(pos, pos + n) if p in b2a)
+        pos += n
+        if not matched:
+            continue
+        src_words = [words_a[i] for i in matched]
+        blk["a"] = _side_payload(src_words)
+        blk["anchor_a"] = {"page": src_words[0]["page_num"],
+                           "y": round(src_words[0]["y0"], 2)}
+        claimed.update(matched)
+
+    for blk in outs:
+        rng = range(*blk["_a_range"])
+        if len(rng) == 0:
+            continue
+        overlap = sum(1 for i in rng if i in claimed)
+        if overlap / len(rng) >= 0.5:
+            removed.add(blk["id"])
+    return removed
 
 
 def build_change_blocks(words_a, words_b, opcodes):
@@ -120,30 +181,19 @@ def build_change_blocks(words_a, words_b, opcodes):
             "b": _side_payload(wb),
             "anchor_a": _anchor_near(words_a, entry["a_range"][0] - 1),
             "anchor_b": _anchor_near(words_b, entry["b_range"][0] - 1),
-            "_text": _norm_text(wa or wb),
+            "_a_range": entry["a_range"],
+            "_b_range": entry["b_range"],
         })
 
-    # Pair moved-out (side a) with moved-in (side b) blocks by exact text, in order.
-    unpaired_in = {}
-    for block in blocks:
-        if block["type"] == "moved" and block["moved_side"] == "b":
-            unpaired_in.setdefault(block["_text"], []).append(block)
-    consumed = set()
-    for block in blocks:
-        if block["type"] == "moved" and block["moved_side"] == "a":
-            partners = unpaired_in.get(block["_text"])
-            if partners:
-                partner = partners.pop(0)
-                block["b"] = partner["b"]
-                block["anchor_b"] = partner["anchor_b"]
-                consumed.add(partner["id"])
+    consumed = _pair_moved_blocks(blocks, words_a, words_b)
     blocks = [b for b in blocks if b["id"] not in consumed]
 
     counts = {"added": 0, "deleted": 0, "modified": 0, "moved": 0}
     changes = []
     for n, block in enumerate(blocks):
-        block.pop("_text", None)
         block.pop("moved_side", None)
+        block.pop("_a_range", None)
+        block.pop("_b_range", None)
         block["id"] = f"chg-{n}"
         counts[block["type"]] += 1
         changes.append(block)
