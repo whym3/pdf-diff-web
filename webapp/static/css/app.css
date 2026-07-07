@@ -216,11 +216,6 @@ button { font: inherit; cursor: pointer; }
   min-height: 0;
 }
 #viewer-body.dash-hidden #dashboard { display: none; }
-#dash-collapse {
-  position: absolute; left: 6px; bottom: 10px; z-index: 30;
-  border: 1px solid var(--border-input); background: var(--bg-panel); border-radius: 6px;
-  padding: 4px 8px; font-size: 14px; color: var(--text-strong);
-}
 #dash-summary { padding: 10px 14px 4px; font-size: 13px; color: var(--text-muted); }
 #dash-filters { display: flex; gap: 6px; padding: 8px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--border-soft); }
 .chip {
