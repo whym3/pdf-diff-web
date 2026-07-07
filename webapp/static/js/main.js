@@ -4,10 +4,23 @@ import { PdfPane } from './viewer.js';
 import { OverlayManager } from './overlays.js';
 import { Dashboard } from './dashboard.js';
 import { SyncScroll } from './syncscroll.js';
+import { SearchManager } from './search.js';
 
 const state = { jobId: null };
 
 initUpload(startViewer);
+
+// --- theme toggle -----------------------------------------------------------
+const themeBtn = document.getElementById('btn-theme');
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem('pdfdiff-theme', theme);
+  themeBtn.textContent = theme === 'dark' ? '☀️' : '\u{1F319}';
+}
+applyTheme(document.documentElement.dataset.theme || 'light');
+themeBtn.addEventListener('click', () => {
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+});
 
 window.addEventListener('pagehide', () => {
   if (state.jobId) deleteJobBeacon(state.jobId);
@@ -32,15 +45,20 @@ async function startViewer(jobId) {
 
   document.getElementById('dl-a').href = `/api/jobs/${jobId}/download/a`;
   document.getElementById('dl-b').href = `/api/jobs/${jobId}/download/b`;
+  document.getElementById('dl-x').href = `/api/jobs/${jobId}/export.xlsx`;
 
   // --- panes -------------------------------------------------------------
   const panes = {};
-  let overlays; // assigned below; hooks fire only after assignment
+  let overlays;   // assigned below; hooks fire only after assignment
+  let searchMgr;
   for (const side of ['a', 'b']) {
     panes[side] = new PdfPane(
       document.getElementById(`pane-${side}`),
       side, jobId, manifest[side].pages, manifest.zoom_buckets,
-      { onPageVisible: (pane, page) => overlays && overlays.ensurePage(pane.side, page) },
+      { onPageVisible: (pane, page) => {
+          if (overlays) overlays.ensurePage(pane.side, page);
+          if (searchMgr) searchMgr.ensurePage(pane.side, page);
+        } },
     );
   }
 
@@ -64,6 +82,9 @@ async function startViewer(jobId) {
   document.getElementById('dash-collapse').addEventListener('click', () => {
     document.getElementById('viewer-body').classList.toggle('dash-hidden');
   });
+
+  // --- text search ---------------------------------------------------------
+  searchMgr = new SearchManager(jobId, panes, manifest);
 
   // --- sync scroll ----------------------------------------------------------
   const sync = new SyncScroll(panes, anchorsA, anchorsB);

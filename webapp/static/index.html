@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PDF Diff Viewer</title>
+<script>
+  document.documentElement.dataset.theme =
+    localStorage.getItem('pdfdiff-theme') ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
 <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
@@ -67,8 +72,15 @@
     <label class="tb-group sync-toggle">
       <input type="checkbox" id="chk-sync" checked> Sync scroll
     </label>
+    <div class="tb-group" id="search-box">
+      <input type="search" id="search-input" placeholder="Search text&hellip; (Ctrl+F)" autocomplete="off">
+      <button id="search-prev" title="Previous match (Shift+Enter)">&#9650;</button>
+      <button id="search-next" title="Next match (Enter)">&#9660;</button>
+      <span id="search-count"></span>
+    </div>
     <div class="tb-spacer"></div>
     <div class="tb-group">
+      <a id="dl-x" href="#" download>&#8595; Excel</a>
       <a id="dl-a" href="#" download>&#8595; Original</a>
       <a id="dl-b" href="#" download>&#8595; Modified</a>
     </div>
@@ -100,6 +112,8 @@
     </div>
   </div>
 </section>
+
+<button id="btn-theme" title="Toggle dark mode">&#127769;</button>
 
 <script type="module" src="/static/js/main.js"></script>
 </body>

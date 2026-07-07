@@ -10,6 +10,7 @@ from .diff_engine import merge_line_rects
 
 SNIPPET_HEAD = 8
 SNIPPET_TAIL = 4
+EXPORT_TEXT_CAP = 400
 ANCHOR_Y_BAND_PT = 30
 # above this many moved words per side, skip fine-grained move pairing
 MAX_MOVE_PAIR_WORDS = 30000
@@ -26,6 +27,13 @@ def _snippet(words):
     if len(texts) <= SNIPPET_HEAD + SNIPPET_TAIL + 2:
         return " ".join(texts)
     return " ".join(texts[:SNIPPET_HEAD]) + " … " + " ".join(texts[-SNIPPET_TAIL:])
+
+
+def _full_text(words):
+    text = " ".join(w["text"] for w in words)
+    if len(text) > EXPORT_TEXT_CAP:
+        text = text[:EXPORT_TEXT_CAP] + "…"
+    return text
 
 
 def _side_payload(words):
@@ -109,6 +117,7 @@ def _pair_moved_blocks(blocks, words_a, words_b):
             continue
         src_words = [words_a[i] for i in matched]
         blk["a"] = _side_payload(src_words)
+        blk["text_a"] = _full_text(src_words)
         blk["anchor_a"] = {"page": src_words[0]["page_num"],
                            "y": round(src_words[0]["y0"], 2)}
         claimed.update(matched)
@@ -177,6 +186,8 @@ def build_change_blocks(words_a, words_b, opcodes):
             "type": btype,
             "moved_side": ("a" if entry["tag"] == 'delete' else "b") if entry["is_moved"] else None,
             "snippet": _snippet(wb or wa),
+            "text_a": _full_text(wa),
+            "text_b": _full_text(wb),
             "a": _side_payload(wa),
             "b": _side_payload(wb),
             "anchor_a": _anchor_near(words_a, entry["a_range"][0] - 1),

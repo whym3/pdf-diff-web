@@ -11,6 +11,9 @@ and is distributed under the same license, see `../LICENSE`).
   either PDF) scrolls to and flashes the corresponding spot in the other PDF.
 - Pages are rendered lazily and evicted as you scroll, so 400–500 page
   documents stay fast and memory-flat in the browser.
+- Text search (Ctrl+F) finds phrases in both PDFs and jumps between matches.
+- The change list can be exported as an Excel file (toolbar → Excel).
+- Light/dark theme toggle (bottom-right), remembered across sessions.
 - Comparison uses `git diff --no-index --diff-algorithm=histogram
   --color-moved` under the hood (bundled in the Docker image), with a
   difflib fallback.

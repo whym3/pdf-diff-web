@@ -86,6 +86,12 @@ def create_job() -> str:
     return job_id
 
 
+def set_names(job_id: str, orig_name: str, mod_name: str):
+    jdir = job_dir(job_id)
+    _write_status(jdir, orig_name=(orig_name or "original.pdf")[:120],
+                  mod_name=(mod_name or "modified.pdf")[:120])
+
+
 def submit(job_id: str, options: dict):
     jdir = job_dir(job_id)
     _executor.submit(_run_compare_safe, jdir, options)
@@ -152,6 +158,11 @@ def _run_compare(jdir: str, options: dict):
                           "engine": engine, "warning": warning})
     dump("anchors_a.json", anchors_a)
     dump("anchors_b.json", anchors_b)
+    for side in ("a", "b"):
+        dump(f"words_{side}.json",
+             [[w["text"], w["page_num"],
+               round(w["x0"], 2), round(w["y0"], 2),
+               round(w["x1"], 2), round(w["y1"], 2)] for w in words[side]])
 
     _write_status(jdir, phase="annotating", progress=0.90)
     for side in ("a", "b"):

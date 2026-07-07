@@ -10,7 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, jobs, render
+from . import config, export, jobs, render, search
 from .diff_engine import git_self_test
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -96,6 +96,7 @@ async def create_job(original: UploadFile, modified: UploadFile,
     except Exception:
         shutil.rmtree(jdir, ignore_errors=True)
         raise
+    jobs.set_names(job_id, original.filename, modified.filename)
     jobs.submit(job_id, {
         "case_insensitive": case_insensitive,
         "ignore_quotes": ignore_quotes,
@@ -152,6 +153,36 @@ async def job_page(job_id: str, side: str, page_num: int, zoom: float = 1.0):
                         headers={"Cache-Control": "private, max-age=86400"})
 
 
+@app.get("/api/jobs/{job_id}/search")
+async def job_search(job_id: str, q: str):
+    jdir = _get_job_dir(job_id)
+    if len(q.strip()) < 2:
+        raise HTTPException(422, "query too short")
+    if not os.path.exists(os.path.join(jdir, "result", "words_a.json")):
+        raise HTTPException(409, "comparison not finished")
+    hits_a, trunc_a = await asyncio.to_thread(search.search_side, jdir, "a", q)
+    hits_b, trunc_b = await asyncio.to_thread(search.search_side, jdir, "b", q)
+    return {"a": hits_a, "b": hits_b, "truncated": trunc_a or trunc_b}
+
+
+@app.get("/api/jobs/{job_id}/export.xlsx")
+async def job_export(job_id: str):
+    jdir = _get_job_dir(job_id)
+    changes_path = os.path.join(jdir, "result", "changes.json")
+    if not os.path.exists(changes_path):
+        raise HTTPException(409, "comparison not finished")
+    out_path = os.path.join(jdir, "result", "changes.xlsx")
+    if not os.path.exists(out_path):
+        with open(changes_path, encoding="utf-8") as f:
+            changes_payload = json.load(f)
+        status = jobs.read_status(jdir)
+        await asyncio.to_thread(export.build_xlsx, changes_payload, status, out_path)
+    return FileResponse(
+        out_path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename="pdf-diff-changes.xlsx")
+
+
 @app.get("/api/jobs/{job_id}/download/{side}")
 async def job_download(job_id: str, side: str):
     if side not in ("a", "b"):
@@ -167,6 +198,8 @@ async def job_download(job_id: str, side: str):
 @app.delete("/api/jobs/{job_id}", status_code=204)
 async def remove_job(job_id: str):
     try:
+        jdir = jobs.job_dir(job_id)
+        search.invalidate(jdir)
         jobs.delete_job(job_id)
     except KeyError:
         pass
