@@ -75,8 +75,10 @@ export class SearchManager {
     }
     this.current = -1;
     this.suffix = res.truncated ? '+' : '';
+    this.countA = res.a.length;
+    this.countB = res.b.length;
     if (this.hits.length) this.step(1);
-    else this.countEl.textContent = '0';
+    else this.countEl.textContent = 'no matches';
   }
 
   clear() {
@@ -123,7 +125,9 @@ export class SearchManager {
     this.current = (this.current + direction + this.hits.length) % this.hits.length;
     const hit = this.hits[this.current];
     this.panes[hit.side].scrollToPoint(hit.page, hit.y);
-    this.countEl.textContent = `${this.current + 1} / ${this.hits.length}${this.suffix}`;
+    this.countEl.textContent =
+      `${this.current + 1} / ${this.hits.length}${this.suffix}` +
+      ` · ${this.countA}${this.suffix} original · ${this.countB}${this.suffix} modified`;
     this.#markCurrent();
     // page overlays may only exist after the scroll triggers the observer
     setTimeout(() => this.#markCurrent(), 350);
