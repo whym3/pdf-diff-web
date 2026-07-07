@@ -10,16 +10,16 @@ const state = { jobId: null };
 
 initUpload(startViewer);
 
-// --- theme toggle -----------------------------------------------------------
-const themeBtn = document.getElementById('btn-theme');
+// --- theme toggle switch -----------------------------------------------------
+const themeChk = document.getElementById('chk-theme');
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   localStorage.setItem('pdfdiff-theme', theme);
-  themeBtn.textContent = theme === 'dark' ? '☀️' : '\u{1F319}';
+  themeChk.checked = theme === 'dark';
 }
 applyTheme(document.documentElement.dataset.theme || 'light');
-themeBtn.addEventListener('click', () => {
-  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+themeChk.addEventListener('change', () => {
+  applyTheme(themeChk.checked ? 'dark' : 'light');
 });
 
 window.addEventListener('pagehide', () => {

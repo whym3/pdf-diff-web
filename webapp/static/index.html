@@ -80,9 +80,9 @@
     </div>
     <div class="tb-spacer"></div>
     <div class="tb-group">
-      <a id="dl-x" href="#" download>&#8595; Excel</a>
-      <a id="dl-a" href="#" download>&#8595; Original</a>
-      <a id="dl-b" href="#" download>&#8595; Modified</a>
+      <a id="dl-x" href="#" download>&#8595; Download Excel</a>
+      <a id="dl-a" href="#" download>&#8595; Download original file</a>
+      <a id="dl-b" href="#" download>&#8595; Download modified file</a>
     </div>
   </header>
 
@@ -113,7 +113,12 @@
   </div>
 </section>
 
-<button id="btn-theme" title="Toggle dark mode">&#127769;</button>
+<label id="theme-switch" title="Toggle light / dark mode">
+  <span class="ts-icon">&#9728;&#65039;</span>
+  <input type="checkbox" id="chk-theme">
+  <span class="ts-track"><span class="ts-thumb"></span></span>
+  <span class="ts-icon">&#127769;</span>
+</label>
 
 <script type="module" src="/static/js/main.js"></script>
 </body>
