@@ -71,6 +71,7 @@ async function startViewer(jobId) {
   overlays.beforeScroll = () => sync.pauseFor(600);
   const chkSync = document.getElementById('chk-sync');
   chkSync.addEventListener('change', () => sync.setEnabled(chkSync.checked));
+  sync.setEnabled(chkSync.checked); // on by default
 
   // --- zoom (applies to both panes) ---------------------------------------
   const zoomLabel = document.getElementById('zoom-label');
