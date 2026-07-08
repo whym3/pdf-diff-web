@@ -7,7 +7,7 @@ import shutil
 import fitz
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, export, jobs, render, search
@@ -90,7 +90,10 @@ def _validate_pdf(path: str, label: str):
 async def create_job(original: UploadFile, modified: UploadFile,
                      case_insensitive: bool = Form(False),
                      ignore_quotes: bool = Form(False),
-                     ignore_ligatures: bool = Form(False)):
+                     ignore_ligatures: bool = Form(False),
+                     ignore_numbers: bool = Form(False),
+                     join_hyphenated: bool = Form(True),
+                     ignore_furniture: bool = Form(True)):
     job_id = jobs.create_job()
     jdir = os.path.join(config.JOBS_DIR, job_id)
     try:
@@ -106,7 +109,36 @@ async def create_job(original: UploadFile, modified: UploadFile,
         "case_insensitive": case_insensitive,
         "ignore_quotes": ignore_quotes,
         "ignore_ligatures": ignore_ligatures,
+        "ignore_numbers": ignore_numbers,
+        "join_hyphenated": join_hyphenated,
+        "ignore_furniture": ignore_furniture,
     })
+    return {"job_id": job_id}
+
+
+@app.post("/api/jobs/{job_id}/recompare", status_code=202)
+async def recompare_job(job_id: str,
+                        case_insensitive: bool = Form(False),
+                        ignore_quotes: bool = Form(False),
+                        ignore_ligatures: bool = Form(False),
+                        ignore_numbers: bool = Form(False),
+                        join_hyphenated: bool = Form(True),
+                        ignore_furniture: bool = Form(True)):
+    _get_job_dir(job_id)
+    try:
+        jobs.resubmit(job_id, {
+            "case_insensitive": case_insensitive,
+            "ignore_quotes": ignore_quotes,
+            "ignore_ligatures": ignore_ligatures,
+            "ignore_numbers": ignore_numbers,
+            "join_hyphenated": join_hyphenated,
+            "ignore_furniture": ignore_furniture,
+        })
+    except RuntimeError:
+        raise HTTPException(409, "A comparison is already running for these documents.")
+    except KeyError:
+        raise HTTPException(409, "The uploaded files for this comparison have expired. "
+                                 "Please upload them again.")
     return {"job_id": job_id}
 
 
@@ -186,6 +218,18 @@ async def job_export(job_id: str):
         out_path,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename="pdf-diff-changes.xlsx")
+
+
+@app.get("/api/jobs/{job_id}/report.html")
+async def job_report(job_id: str):
+    jdir = _get_job_dir(job_id)
+    changes_path = os.path.join(jdir, "result", "changes.json")
+    if not os.path.exists(changes_path):
+        raise HTTPException(409, "comparison not finished")
+    with open(changes_path, encoding="utf-8") as f:
+        changes_payload = json.load(f)
+    status = jobs.read_status(jdir)
+    return HTMLResponse(export.build_html(changes_payload, status))
 
 
 @app.get("/api/jobs/{job_id}/download/{side}")

@@ -19,7 +19,14 @@ import fitz
 import gen_test_pdfs as gen
 from app import diff_engine
 from app.change_blocks import build_change_blocks
-from app.diff_engine import align_words, extract_words_with_styles, git_self_test
+from app.diff_engine import (
+    align_words,
+    compute_emph_rects,
+    detect_repeating_lines,
+    extract_words_with_styles,
+    git_self_test,
+)
+from app.export import build_html
 from app.normalize import norm_number, norm_token
 
 failures = []
@@ -35,22 +42,39 @@ GIT_OK = git_self_test()
 
 
 def run_pipeline(path_a, path_b, options=None, use_git=None):
+    """Mirrors the jobs._run_compare wiring, in-process."""
     options = options or {}
-    doc_a, doc_b = fitz.open(path_a), fitz.open(path_b)
-    extract_kw = dict(ignore_ligatures=bool(options.get("ignore_ligatures")))
-    wa = extract_words_with_styles(doc_a, **extract_kw)
-    wb = extract_words_with_styles(doc_b, **extract_kw)
-    doc_a.close()
-    doc_b.close()
+    docs = {"a": fitz.open(path_a), "b": fitz.open(path_b)}
+    words = {}
+    for side in ("a", "b"):
+        words[side] = extract_words_with_styles(
+            docs[side],
+            ignore_ligatures=bool(options.get("ignore_ligatures")),
+            dehyphenate=bool(options.get("join_hyphenated")))
+
+    suppressed = {"a": 0, "b": 0}
+    cmp_words = dict(words)
+    if options.get("ignore_furniture"):
+        for side in ("a", "b"):
+            heights = [p.rect.height for p in docs[side]]
+            furn = detect_repeating_lines(words[side], docs[side].page_count, heights)
+            if furn:
+                suppressed[side] = len(furn)
+                cmp_words[side] = [w for w in words[side] if w["line_id"] not in furn]
+
     opcodes, engine, engine_error = align_words(
-        wa, wb,
+        cmp_words["a"], cmp_words["b"],
         case_insensitive=bool(options.get("case_insensitive")),
         ignore_quotes=bool(options.get("ignore_quotes")),
         ignore_numbers=bool(options.get("ignore_numbers")),
         use_git=GIT_OK if use_git is None else use_git)
-    changes, counts = build_change_blocks(wa, wb, opcodes, options)
+    changes, counts = build_change_blocks(cmp_words["a"], cmp_words["b"], opcodes, options)
+    emph = {side: compute_emph_rects(docs[side], cmp_words[side]) for side in ("a", "b")}
+    for side in ("a", "b"):
+        docs[side].close()
     return {"changes": changes, "counts": counts, "engine": engine,
-            "engine_error": engine_error, "wa": wa, "wb": wb}
+            "engine_error": engine_error, "wa": cmp_words["a"], "wb": cmp_words["b"],
+            "suppressed": suppressed, "emph": emph}
 
 
 def runs_text(runs):
@@ -138,6 +162,59 @@ def test_number_folding(fx):
               changes[0]["snippet"])
 
 
+def test_dehyphenation(fx):
+    on = run_pipeline(fx("hyphen_a.pdf"), fx("hyphen_b.pdf"),
+                      options={"join_hyphenated": True})
+    check("hyphenated reflow (joining on) -> 0 changes", len(on["changes"]) == 0,
+          f"{[(c['type'], c['snippet']) for c in on['changes']]}")
+    off = run_pipeline(fx("hyphen_a.pdf"), fx("hyphen_b.pdf"))
+    check("hyphenated reflow (joining off) shows false diffs",
+          len(off["changes"]) > 0, f"{len(off['changes'])}")
+    real = run_pipeline(fx("hyphen_a.pdf"), fx("hyphen_b2.pdf"),
+                        options={"join_hyphenated": True})
+    check("genuine change in a hyphenated word still found",
+          len(real["changes"]) == 1 and real["changes"][0]["type"] == "modified"
+          and "comparison" in real["changes"][0]["text_a"],
+          f"{[(c['type'], c['text_a'], c['text_b']) for c in real['changes']]}")
+
+
+def test_furniture(fx):
+    on = run_pipeline(fx("headers_a.pdf"), fx("headers_b.pdf"),
+                      options={"ignore_furniture": True})
+    types = sorted(c["type"] for c in on["changes"])
+    check("headers pair (suppression on) -> only the real edits",
+          types == ["added", "modified"],
+          f"{[(c['type'], c['snippet'][:45]) for c in on['changes']]}")
+    check("suppressed line counts reported",
+          on["suppressed"]["a"] > 0 and on["suppressed"]["b"] > 0,
+          str(on["suppressed"]))
+    off = run_pipeline(fx("headers_a.pdf"), fx("headers_b.pdf"))
+    check("suppression off shows header/page-number noise (documented)",
+          len(off["changes"]) > len(on["changes"]),
+          f"off={len(off['changes'])} on={len(on['changes'])}")
+
+
+def test_emph_rects(fx):
+    res = run_pipeline(fx("numbers_a.pdf"), fx("numbers_b.pdf"))
+    rects = res["emph"]["a"] + res["emph"]["b"]
+    check("char-level emphasis rects computed", len(rects) >= 2, f"{len(rects)} rects")
+    check("emphasis rects have positive area",
+          all(r["x1"] > r["x0"] and r["y1"] > r["y0"] for r in rects))
+
+
+def test_html_report(fx):
+    res = run_pipeline(fx("numbers_a.pdf"), fx("numbers_b.pdf"))
+    payload = {"changes": res["changes"], "counts": res["counts"],
+               "engine": res["engine"], "warning": None,
+               "suppressed": res["suppressed"]}
+    html_text = build_html(payload, {"orig_name": "a.pdf", "mod_name": "b.pdf"})
+    check("report has one row per change",
+          html_text.count("<tr>") - 1 == len(res["changes"]),
+          f"{html_text.count('<tr>') - 1} rows / {len(res['changes'])} changes")
+    check("report marks old/new inline",
+          'class="cut"' in html_text and 'class="add"' in html_text)
+
+
 def test_difflib_fallback_reports_error():
     a = [{"text": t, "unique_id": None, "highlight_color": None} for t in "alpha bravo charlie".split()]
     b = [{"text": t, "unique_id": None, "highlight_color": None} for t in "alpha bravo delta".split()]
@@ -168,6 +245,10 @@ def main():
     test_small_pair(fx)
     test_inline_diff(fx)
     test_number_folding(fx)
+    test_dehyphenation(fx)
+    test_furniture(fx)
+    test_emph_rects(fx)
+    test_html_report(fx)
     test_difflib_fallback_reports_error()
 
     print("\n" + ("ALL CHECKS PASSED" if not failures else f"FAILED: {failures}"))

@@ -41,9 +41,18 @@
   </div>
 
   <div class="upload-options">
-    <label><input type="checkbox" id="opt-case" checked> Ignore case</label>
-    <label><input type="checkbox" id="opt-quotes" checked> Ignore curly/straight quote differences</label>
-    <label><input type="checkbox" id="opt-ligatures" checked> Expand ligatures</label>
+    <label title="Treat UPPER and lower case as the same text">
+      <input type="checkbox" id="opt-case" checked> Ignore case</label>
+    <label title="Treat curly and straight quotes as the same">
+      <input type="checkbox" id="opt-quotes" checked> Ignore quote style</label>
+    <label title="Treat joined letter pairs (like &#64257; in &#8220;of&#64257;ce&#8221;) as normal letters">
+      <input type="checkbox" id="opt-ligatures" checked> Ignore joined letters (ligatures)</label>
+    <label title="Rejoin words that a line break split in two, like &#8220;compa-&#8221; + &#8220;rison&#8221;">
+      <input type="checkbox" id="opt-hyphen" checked> Join words split across lines</label>
+    <label title="Skip headers, footers and page numbers that repeat on every page">
+      <input type="checkbox" id="opt-furniture" checked> Ignore repeating headers &amp; footers</label>
+    <label title="Treat 1,000 and 1000 (or 5 and 5.0) as the same number">
+      <input type="checkbox" id="opt-numbers"> Ignore number formatting</label>
   </div>
 
   <button id="btn-compare" disabled>Compare PDFs</button>
@@ -60,6 +69,7 @@
   <header id="toolbar">
     <button id="dash-collapse" title="Show / hide change list">&#9776;</button>
     <button id="btn-new" title="Start a new comparison">&#8592; New</button>
+    <button id="btn-settings" title="Change comparison settings and re-compare">&#9881; Settings</button>
     <div class="tb-group" id="change-nav">
       <button id="btn-prev" title="Previous change (p)">&#9650;</button>
       <span id="change-pos">–</span>
@@ -89,9 +99,25 @@
       <span class="lg-item"><span class="lg-dot lg-blue"></span>Moved</span>
     </div>
     <div class="tb-group">
-      <a id="dl-x" href="#" download>&#8595; Download Excel</a>
+      <a id="dl-r" href="#" target="_blank" title="Open a printable report of all changes">&#128438; Report</a>
+      <a id="dl-x" href="#" download>&#8595; Excel</a>
     </div>
   </header>
+
+  <div id="settings-panel" hidden>
+    <h3>Comparison settings</h3>
+    <label><input type="checkbox" id="set-case"> Ignore case</label>
+    <label><input type="checkbox" id="set-quotes"> Ignore quote style</label>
+    <label><input type="checkbox" id="set-ligatures"> Ignore joined letters (ligatures)</label>
+    <label><input type="checkbox" id="set-hyphen"> Join words split across lines</label>
+    <label><input type="checkbox" id="set-furniture"> Ignore repeating headers &amp; footers</label>
+    <label><input type="checkbox" id="set-numbers"> Ignore number formatting</label>
+    <div class="sp-actions">
+      <button id="set-apply">Re-compare</button>
+      <button id="set-cancel">Cancel</button>
+    </div>
+    <div id="set-note" class="sp-note" hidden></div>
+  </div>
 
   <div id="warning-banner" hidden></div>
 

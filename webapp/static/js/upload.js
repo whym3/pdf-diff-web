@@ -1,6 +1,6 @@
 import { uploadJob, pollJob } from './api.js';
 
-const PHASE_LABELS = {
+export const PHASE_LABELS = {
   queued: 'Waiting for a worker…',
   extracting_a: 'Reading original PDF…',
   extracting_b: 'Reading modified PDF…',
@@ -71,6 +71,9 @@ export function initUpload(onJobDone) {
     form.append('case_insensitive', document.getElementById('opt-case').checked);
     form.append('ignore_quotes', document.getElementById('opt-quotes').checked);
     form.append('ignore_ligatures', document.getElementById('opt-ligatures').checked);
+    form.append('join_hyphenated', document.getElementById('opt-hyphen').checked);
+    form.append('ignore_furniture', document.getElementById('opt-furniture').checked);
+    form.append('ignore_numbers', document.getElementById('opt-numbers').checked);
 
     try {
       const jobId = await uploadJob(form, (frac) => {

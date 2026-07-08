@@ -3,7 +3,7 @@
 export class Dashboard {
   static TYPE_LABELS = { added: 'added', deleted: 'deleted', modified: 'edited', moved: 'moved' };
 
-  constructor(changes, counts, onSelect) {
+  constructor(changes, counts, onSelect, meta = {}) {
     this.changes = changes;
     this.onSelect = onSelect;         // (changeId) => void
     this.filter = 'all';
@@ -27,6 +27,14 @@ export class Dashboard {
       summaryEl.innerHTML =
         `<strong>${total}</strong> difference${total === 1 ? '' : 's'} found — ` +
         parts.join(', ') + words;
+    }
+    const nSuppressed = ((meta.suppressed || {}).a || 0) + ((meta.suppressed || {}).b || 0);
+    if (nSuppressed) {
+      const note = document.createElement('div');
+      note.className = 'summary-note';
+      note.title = 'Turn off "Ignore repeating headers & footers" in Settings to compare them too';
+      note.textContent = `Repeating headers & footers ignored (${nSuppressed} lines)`;
+      summaryEl.append(note);
     }
 
     for (const chip of document.querySelectorAll('#dash-filters .chip')) {

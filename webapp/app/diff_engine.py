@@ -30,7 +30,42 @@ class GitDiffError(Exception):
     """Raised when git diff fails or its output cannot be parsed coherently."""
 
 
-def extract_words_with_styles(pdf_document, ignore_ligatures=False):
+_HYPHEN_CHARS = "-‐‑­"  # hyphen, unicode hyphens, soft hyphen
+
+
+def _join_hyphenated(all_words_data):
+    """
+    Joins words split across line ends ("compa-" + "rison" -> "comparison")
+    so pure reflow stops producing false diffs. Conservative: the fragment
+    must end the line with a hyphen, the continuation must start the next
+    line on the same page with a lowercase letter. The merged word keeps the
+    first fragment's bbox and carries the continuation's bbox in
+    "extra_frags" (same page), which merge_line_rects expands.
+    """
+    out = []
+    i = 0
+    while i < len(all_words_data):
+        w = all_words_data[i]
+        nxt = all_words_data[i + 1] if i + 1 < len(all_words_data) else None
+        if (nxt is not None
+                and len(w["text"]) > 1
+                and w["text"][-1] in _HYPHEN_CHARS
+                and w["line_id"] != nxt["line_id"]
+                and w["page_num"] == nxt["page_num"]
+                and nxt["text"][:1].islower()):
+            merged = dict(w)
+            merged["text"] = w["text"][:-1] + nxt["text"]
+            merged["extra_frags"] = [{"x0": nxt["x0"], "y0": nxt["y0"],
+                                      "x1": nxt["x1"], "y1": nxt["y1"]}]
+            out.append(merged)
+            i += 2
+        else:
+            out.append(w)
+            i += 1
+    return out
+
+
+def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=False):
     """
     Extracts all words from a PyMuPDF document with their coordinates,
     ordered by block reading order then line then x. Calls remove_rotation()
@@ -81,7 +116,7 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False):
             lg['y_center'],
         ))
 
-        for line_group in grouped_lines:
+        for line_idx, line_group in enumerate(grouped_lines):
             line_group['words'].sort(key=lambda w: w[0])
             for word_info in line_group['words']:
                 x0, y0, x1, y1, word_text, _, _, _ = word_info[:8]
@@ -89,10 +124,58 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False):
                     "text": word_text,
                     "x0": x0, "y0": y0, "x1": x1, "y1": y1,
                     "page_num": page_num,
+                    "line_id": (page_num, line_idx),
                     "unique_id": None,
                     "highlight_color": None,
                 })
+    if dehyphenate:
+        all_words_data = _join_hyphenated(all_words_data)
     return all_words_data
+
+
+# a line signature must appear on more than this share of pages to count
+# as page furniture (headers/footers); small docs also need > 3 pages
+FURNITURE_PAGE_SHARE = 0.6
+_PAGE_NUM_RE = re.compile(
+    r"(?:page|seite)?\s*[-–—]?\s*\d{1,4}\s*[-–—]?\s*(?:(?:of|/|von)\s*\d{1,4})?")
+
+
+def detect_repeating_lines(words, page_count, page_heights):
+    """
+    Finds page furniture: lines whose (digit-masked text, y-band, x-band)
+    signature repeats on most pages — running headers, footers, "Page N of
+    M" — plus page-number-like lines in the top/bottom 10% of the page.
+    Returns the set of line_ids to exclude from comparison.
+    """
+    lines = defaultdict(list)
+    for w in words:
+        lines[w["line_id"]].append(w)
+
+    sigs = {}
+    sig_pages = defaultdict(set)
+    for lid, ws in lines.items():
+        text = " ".join(norm_token(w["text"], case_insensitive=True) for w in ws)
+        text = re.sub(r"\d+", "#", text)
+        sig = (text,
+               int(min(w["y0"] for w in ws) // 20),
+               int(min(w["x0"] for w in ws) // 40))
+        sigs[lid] = sig
+        sig_pages[sig].add(lid[0])
+
+    threshold = max(3, FURNITURE_PAGE_SHARE * page_count)
+    furniture = {lid for lid, sig in sigs.items() if len(sig_pages[sig]) > threshold}
+
+    for lid, ws in lines.items():
+        if lid in furniture or len(ws) > 5:
+            continue
+        text = " ".join(w["text"] for w in ws).strip().lower()
+        if not any(ch.isdigit() for ch in text):
+            continue
+        page_h = page_heights[lid[0]] or 1
+        y_mid = (min(w["y0"] for w in ws) + max(w["y1"] for w in ws)) / 2
+        if (y_mid < 0.1 * page_h or y_mid > 0.9 * page_h) and _PAGE_NUM_RE.fullmatch(text):
+            furniture.add(lid)
+    return furniture
 
 
 def helper_case_quotes(words_data1, words_data2, case_insensitive, ignore_quotes,
@@ -449,7 +532,12 @@ def merge_line_rects(words):
     """
     if not words:
         return []
-    rects = [fitz.Rect(w["x0"], w["y0"], w["x1"], w["y1"]) for w in words]
+    rects = []
+    for w in words:
+        rects.append(fitz.Rect(w["x0"], w["y0"], w["x1"], w["y1"]))
+        # continuation boxes of dehyphenated words (always on the same page)
+        for f in w.get("extra_frags", ()):
+            rects.append(fitz.Rect(f["x0"], f["y0"], f["x1"], f["y1"]))
     merged = []
     current = rects[0]
     for next_rect in rects[1:]:
@@ -464,6 +552,64 @@ def merge_line_rects(words):
             current = next_rect
     merged.append(current)
     return merged
+
+
+def _char_spans_to_rects(page, word, spans):
+    """
+    Rects covering the given char spans of a word. Uses per-char boxes from
+    rawdict when they line up with the word text, otherwise splits the word
+    bbox proportionally.
+    """
+    text = word["text"]
+    boxes = None
+    try:
+        clip = fitz.Rect(word["x0"] - 0.5, word["y0"] - 0.5,
+                         word["x1"] + 0.5, word["y1"] + 0.5)
+        chars = [ch
+                 for block in page.get_text("rawdict", clip=clip).get("blocks", [])
+                 for line in block.get("lines", [])
+                 for span in line.get("spans", [])
+                 for ch in span.get("chars", [])]
+        if "".join(c["c"] for c in chars) == text:
+            boxes = [fitz.Rect(c["bbox"]) for c in chars]
+    except Exception:
+        boxes = None
+
+    rects = []
+    for s, e in spans:
+        if boxes and e <= len(boxes):
+            r = fitz.Rect(boxes[s])
+            for b in boxes[s + 1:e]:
+                r |= b
+        else:
+            step = (word["x1"] - word["x0"]) / max(1, len(text))
+            r = fitz.Rect(word["x0"] + s * step, word["y0"],
+                          word["x0"] + e * step, word["y1"])
+        rects.append(r)
+    return rects
+
+
+def compute_emph_rects(pdf_document, words_data):
+    """
+    Resolves the changed-char spans that the inline diff recorded on word
+    dicts (word["_emph"]) into page rects for the emphasis overlays.
+    Consumes the private keys. Returns [{page, x0, y0, x1, y1}, ...].
+    """
+    by_page = defaultdict(list)
+    for w in words_data:
+        spans = w.pop("_emph", None)
+        # dehyphenated merged words span two lines; skip their char boxes
+        if spans and not w.get("extra_frags"):
+            by_page[w["page_num"]].append((w, spans))
+    out = []
+    for page_num, items in sorted(by_page.items()):
+        page = pdf_document.load_page(page_num)
+        for w, spans in items:
+            for r in _char_spans_to_rects(page, w, spans):
+                out.append({"page": page_num,
+                            "x0": round(r.x0, 2), "y0": round(r.y0, 2),
+                            "x1": round(r.x1, 2), "y1": round(r.y1, 2)})
+    return out
 
 
 def apply_annotations_to_pdf_pages(pdf_document, words_data):

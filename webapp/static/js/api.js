@@ -39,6 +39,18 @@ export function pollJob(jobId, onStatus) {
   });
 }
 
+export async function postForm(url, fields) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  const res = await fetch(url, { method: 'POST', body: fd });
+  if (!res.ok) {
+    let body = {};
+    try { body = await res.json(); } catch { /* ignore */ }
+    throw new Error(body.detail || `Request failed (${res.status})`);
+  }
+  return res;
+}
+
 export function pageURL(jobId, side, page, zoomBucket) {
   return `/api/jobs/${jobId}/page/${side}/${page}?zoom=${zoomBucket}`;
 }

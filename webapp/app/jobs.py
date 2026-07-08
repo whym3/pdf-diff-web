@@ -11,11 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import fitz
 
-from . import config
+from . import config, search
 from .change_blocks import build_anchors, build_change_blocks
 from .diff_engine import (
     align_words,
     apply_annotations_to_pdf_pages,
+    compute_emph_rects,
+    detect_repeating_lines,
     extract_words_with_styles,
 )
 
@@ -94,6 +96,26 @@ def set_names(job_id: str, orig_name: str, mod_name: str):
 
 def submit(job_id: str, options: dict):
     jdir = job_dir(job_id)
+    _write_status(jdir, options=options)
+    _executor.submit(_run_compare_safe, jdir, options)
+
+
+def resubmit(job_id: str, options: dict):
+    """Re-runs the comparison of an existing job with new options, reusing
+    the uploaded PDFs. Raises KeyError if the job/uploads are gone and
+    RuntimeError if a comparison is currently running."""
+    jdir = job_dir(job_id)
+    if read_status(jdir).get("status") in ("queued", "processing"):
+        raise RuntimeError("comparison already running")
+    for name in ("upload_a.pdf", "upload_b.pdf"):
+        if not os.path.exists(os.path.join(jdir, name)):
+            raise KeyError(job_id)
+    shutil.rmtree(os.path.join(jdir, "result"), ignore_errors=True)
+    search.invalidate(jdir)
+    _write_status(jdir, status="queued", phase="queued", progress=0.0,
+                  error=None, user_message=None, engine_error=None,
+                  options=options)
+    touch(jdir)
     _executor.submit(_run_compare_safe, jdir, options)
 
 
@@ -117,11 +139,23 @@ def _run_compare_safe(jdir: str, options: dict):
                       user_message=_user_error_message(e))
 
 
+def _word_row(w):
+    row = [w["text"], w["page_num"],
+           round(w["x0"], 2), round(w["y0"], 2),
+           round(w["x1"], 2), round(w["y1"], 2)]
+    if w.get("extra_frags"):
+        row.append([[round(f["x0"], 2), round(f["y0"], 2),
+                     round(f["x1"], 2), round(f["y1"], 2)] for f in w["extra_frags"]])
+    return row
+
+
 def _run_compare(jdir: str, options: dict):
     ignore_ligatures = bool(options.get("ignore_ligatures"))
     case_insensitive = bool(options.get("case_insensitive"))
     ignore_quotes = bool(options.get("ignore_quotes"))
     ignore_numbers = bool(options.get("ignore_numbers"))
+    join_hyphenated = bool(options.get("join_hyphenated", True))
+    ignore_furniture = bool(options.get("ignore_furniture", True))
 
     docs = {}
     words = {}
@@ -131,7 +165,8 @@ def _run_compare(jdir: str, options: dict):
         doc = fitz.open(os.path.join(jdir, f"upload_{side}.pdf"))
         # extract_words_with_styles normalizes rotation in place; the copy
         # saved below is the geometry every rendered page and rect refers to.
-        words[side] = extract_words_with_styles(doc, ignore_ligatures=ignore_ligatures)
+        words[side] = extract_words_with_styles(doc, ignore_ligatures=ignore_ligatures,
+                                                dehyphenate=join_hyphenated)
         doc.save(os.path.join(jdir, f"norm_{side}.pdf"))
         manifest[side] = {
             "page_count": doc.page_count,
@@ -143,10 +178,23 @@ def _run_compare(jdir: str, options: dict):
     if len(words["a"]) + len(words["b"]) < MIN_WORDS_WARNING:
         warning = "The documents contain almost no extractable text (scanned images?). Comparison may be empty."
 
+    # page furniture (repeating headers/footers, page numbers) is excluded
+    # from the comparison; the full word lists still feed text search
+    suppressed = {"a": 0, "b": 0}
+    cmp_words = {"a": words["a"], "b": words["b"]}
+    if ignore_furniture:
+        for side in ("a", "b"):
+            heights = [p["h"] for p in manifest[side]["pages"]]
+            furniture = detect_repeating_lines(words[side],
+                                               manifest[side]["page_count"], heights)
+            if furniture:
+                suppressed[side] = len(furniture)
+                cmp_words[side] = [w for w in words[side] if w["line_id"] not in furniture]
+
     _write_status(jdir, phase="aligning", progress=0.35,
                   pages={"a": manifest["a"]["page_count"], "b": manifest["b"]["page_count"]})
     git_expected = _git_usable and not config.FORCE_DIFFLIB
-    opcodes, engine, engine_error = align_words(words["a"], words["b"],
+    opcodes, engine, engine_error = align_words(cmp_words["a"], cmp_words["b"],
                                                 case_insensitive=case_insensitive,
                                                 ignore_quotes=ignore_quotes,
                                                 ignore_numbers=ignore_numbers,
@@ -158,8 +206,9 @@ def _run_compare(jdir: str, options: dict):
         _write_status(jdir, engine_error=(engine_error or "")[:500])
 
     _write_status(jdir, phase="building_results", progress=0.70)
-    changes, counts = build_change_blocks(words["a"], words["b"], opcodes, options)
-    anchors_a, anchors_b = build_anchors(words["a"], words["b"])
+    changes, counts = build_change_blocks(cmp_words["a"], cmp_words["b"], opcodes, options)
+    emph = {side: compute_emph_rects(docs[side], cmp_words[side]) for side in ("a", "b")}
+    anchors_a, anchors_b = build_anchors(cmp_words["a"], cmp_words["b"])
 
     result_dir = os.path.join(jdir, "result")
     os.makedirs(result_dir, exist_ok=True)
@@ -172,18 +221,16 @@ def _run_compare(jdir: str, options: dict):
 
     dump("manifest.json", manifest)
     dump("changes.json", {"changes": changes, "counts": counts,
-                          "engine": engine, "warning": warning})
+                          "engine": engine, "warning": warning,
+                          "emph": emph, "suppressed": suppressed})
     dump("anchors_a.json", anchors_a)
     dump("anchors_b.json", anchors_b)
     for side in ("a", "b"):
-        dump(f"words_{side}.json",
-             [[w["text"], w["page_num"],
-               round(w["x0"], 2), round(w["y0"], 2),
-               round(w["x1"], 2), round(w["y1"], 2)] for w in words[side]])
+        dump(f"words_{side}.json", [_word_row(w) for w in words[side]])
 
     _write_status(jdir, phase="annotating", progress=0.90)
     for side in ("a", "b"):
-        apply_annotations_to_pdf_pages(docs[side], words[side])
+        apply_annotations_to_pdf_pages(docs[side], cmp_words[side])
         docs[side].save(os.path.join(result_dir, f"annotated_{side}.pdf"))
         docs[side].close()
 

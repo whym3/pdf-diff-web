@@ -14,7 +14,7 @@ function rectColor(change, side) {
 }
 
 export class OverlayManager {
-  constructor(changes, panes, manifest, onHighlightClick) {
+  constructor(changes, panes, manifest, onHighlightClick, emph) {
     this.changes = changes;
     this.changeById = new Map(changes.map((c) => [c.id, c]));
     this.panes = panes;                  // {a: PdfPane, b: PdfPane}
@@ -22,6 +22,7 @@ export class OverlayManager {
     this.onHighlightClick = onHighlightClick;
     this.beforeScroll = null;   // hook: called before programmatic navigation
     this.byPage = { a: new Map(), b: new Map() };  // page -> [{rect, changeId, color}]
+    this.emphByPage = { a: new Map(), b: new Map() };  // page -> [rect]
     this.builtPages = { a: new Set(), b: new Set() };
 
     for (const change of changes) {
@@ -35,17 +36,25 @@ export class OverlayManager {
         }
       }
     }
+    // char-level emphasis: the exact characters that differ inside edited words
+    for (const side of ['a', 'b']) {
+      for (const rect of (emph && emph[side]) || []) {
+        if (!this.emphByPage[side].has(rect.page)) this.emphByPage[side].set(rect.page, []);
+        this.emphByPage[side].get(rect.page).push(rect);
+      }
+    }
   }
 
   ensurePage(side, page) {
     if (this.builtPages[side].has(page)) return;
     this.builtPages[side].add(page);
     const entries = this.byPage[side].get(page);
-    if (!entries) return;
+    const emphs = this.emphByPage[side].get(page);
+    if (!entries && !emphs) return;
     const layer = this.panes[side].overlayLayer(page);
     const dims = this.manifest[side].pages[page];
     const frag = document.createDocumentFragment();
-    for (const { rect, changeId, color } of entries) {
+    for (const { rect, changeId, color } of entries || []) {
       const div = document.createElement('div');
       div.className = `hl ${COLOR_CLASS[color]}`;
       div.dataset.changeId = changeId;
@@ -58,6 +67,15 @@ export class OverlayManager {
         e.stopPropagation();
         this.onHighlightClick(side, changeId);
       });
+      frag.append(div);
+    }
+    for (const rect of emphs || []) {
+      const div = document.createElement('div');
+      div.className = 'hl-emph';
+      div.style.left = `${(rect.x0 / dims.w) * 100}%`;
+      div.style.top = `${(rect.y0 / dims.h) * 100}%`;
+      div.style.width = `${((rect.x1 - rect.x0) / dims.w) * 100}%`;
+      div.style.height = `${((rect.y1 - rect.y0) / dims.h) * 100}%`;
       frag.append(div);
     }
     layer.append(frag);

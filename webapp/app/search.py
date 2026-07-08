@@ -47,10 +47,15 @@ def _load(jdir, side):
 
 
 def _hit_payload(rows, w1, w2):
-    words = [{"text": rows[k][0], "page_num": rows[k][1],
-              "x0": rows[k][2], "y0": rows[k][3],
-              "x1": rows[k][4], "y1": rows[k][5]}
-             for k in range(w1, w2 + 1)]
+    words = []
+    for k in range(w1, w2 + 1):
+        r = rows[k]
+        w = {"text": r[0], "page_num": r[1],
+             "x0": r[2], "y0": r[3], "x1": r[4], "y1": r[5]}
+        if len(r) > 6:  # continuation boxes of dehyphenated words
+            w["extra_frags"] = [{"x0": f[0], "y0": f[1], "x1": f[2], "y1": f[3]}
+                                for f in r[6]]
+        words.append(w)
     rects = []
     page_words = []
     current_page = words[0]["page_num"]
