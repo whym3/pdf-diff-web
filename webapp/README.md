@@ -76,10 +76,12 @@ Then build:
 
 The result is `dist/PDFDiffViewer.exe`. Double-clicking it starts the server
 on port 8987 (falling back to a free port) and opens the browser; closing the
-console window stops it. Job data is kept under `%LOCALAPPDATA%\PDFDiffViewer\data`.
+console window stops it. The console only shows a short notice for end users;
+server logs go to `%LOCALAPPDATA%\PDFDiffViewer\logs\server.log` and job data
+is kept under `%LOCALAPPDATA%\PDFDiffViewer\data`.
 
 Environment overrides: `PDFDIFF_PORT` (fixed port), `PDFDIFF_NO_BROWSER=1`
-(don't open the browser).
+(don't open the browser), `PDFDIFF_DEBUG=1` (show server logs in the console).
 
 ### Engine smoke test
 

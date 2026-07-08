@@ -8,9 +8,14 @@ diff engine finds it on machines without Git installed, keeps job data
 under %LOCALAPPDATA% instead of the throwaway extraction dir, then starts
 uvicorn and opens the default browser.
 
+In the packaged app the console window is meant for end users: it only shows
+a short "open this URL / close to quit" notice, while the server logs go to
+%LOCALAPPDATA%\\PDFDiffViewer\\logs\\server.log.
+
 Environment overrides (mainly for testing):
   PDFDIFF_PORT        fixed port instead of 8987/auto
   PDFDIFF_NO_BROWSER  set to 1 to skip opening the browser
+  PDFDIFF_DEBUG       set to 1 to show server logs in the console again
 """
 
 import multiprocessing
@@ -18,6 +23,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import webbrowser
 
 DEFAULT_PORT = 8987
@@ -38,6 +44,10 @@ def _pick_port(preferred):
     return preferred
 
 
+def _truthy(name):
+    return os.environ.get(name, "") in ("1", "true", "yes")
+
+
 def main():
     bundle = _bundle_dir()
     git_cmd = os.path.join(bundle, "git", "cmd")
@@ -45,19 +55,41 @@ def main():
         os.environ["PATH"] = git_cmd + os.pathsep + os.environ.get("PATH", "")
 
     data_root = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
-    os.environ.setdefault("DATA_DIR", os.path.join(data_root, "PDFDiffViewer", "data"))
+    app_root = os.path.join(data_root, "PDFDiffViewer")
+    os.environ.setdefault("DATA_DIR", os.path.join(app_root, "data"))
 
     port = int(os.environ.get("PDFDIFF_PORT", "0")) or _pick_port(DEFAULT_PORT)
     url = f"http://127.0.0.1:{port}"
-    print(f"[pdfdiff] serving on {url} (close this window to stop)")
-    if os.environ.get("PDFDIFF_NO_BROWSER", "") not in ("1", "true", "yes"):
+
+    quiet = getattr(sys, "frozen", False) and not _truthy("PDFDIFF_DEBUG")
+    if quiet:
+        print()
+        print("  PDF Diff Viewer is running.")
+        print()
+        print("      Your browser will open automatically.")
+        print(f"      If it doesn't, go to:  {url}")
+        print()
+        print("      Close this window to quit the app.")
+        # everything the server prints from here on goes to the log file,
+        # not the console (uvicorn picks up sys.stderr when it starts)
+        log_dir = os.path.join(app_root, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        sys.stdout = sys.stderr = open(
+            os.path.join(log_dir, "server.log"), "a",
+            buffering=1, encoding="utf-8", errors="replace")
+        print(f"--- started {time.strftime('%Y-%m-%d %H:%M:%S')} on {url} ---")
+    else:
+        print(f"[pdfdiff] serving on {url} (close this window to stop)")
+
+    if not _truthy("PDFDIFF_NO_BROWSER"):
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
 
     # imported here so DATA_DIR/PATH above are set before app.config loads
     import uvicorn
     from app.main import app
 
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=port,
+                log_level="info", access_log=not quiet)
 
 
 if __name__ == "__main__":
