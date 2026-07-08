@@ -4,9 +4,14 @@ Builds a single-file executable of the PDF Diff Viewer with PyInstaller.
 Usage (run on the OS you want an executable for — no cross-compiling):
 
   pip install -r requirements.txt pyinstaller
-  python build_exe.py [--bundle-system-git]
+  python build_exe.py [--bundle-system-git] [--onedir]
 
-Result: dist/pdf-diff-viewer  (dist/pdf-diff-viewer.exe on Windows)
+Result:
+  default (onefile): dist/pdf-diff-viewer          - single file, slower start
+                     (it unpacks itself to a temp dir on every launch)
+  --onedir:          dist/pdf-diff-viewer/         - folder with the exe plus
+                     support files; much faster startup. Ship the whole
+                     folder (zip it); users run pdf-diff-viewer(.exe) inside.
 
 Bundling git (enables moved-text detection; without it the app falls
 back to difflib and shows moves as delete+add):
@@ -91,6 +96,8 @@ def main():
                         help="force-download MinGit into vendor/git")
     parser.add_argument("--no-git-download", action="store_true",
                         help="on Windows, skip the automatic MinGit download")
+    parser.add_argument("--onedir", action="store_true",
+                        help="build a folder instead of a single file (much faster startup)")
     args = parser.parse_args()
 
     if args.bundle_system_git:
@@ -102,7 +109,8 @@ def main():
     sep = ";" if os.name == "nt" else ":"
     cmd = [
         sys.executable, "-m", "PyInstaller",
-        "--noconfirm", "--clean", "--onefile",
+        "--noconfirm", "--clean",
+        "--onedir" if args.onedir else "--onefile",
         "--name", "pdf-diff-viewer",
         "--add-data", f"static{sep}static",
         "--collect-submodules", "uvicorn",
@@ -119,8 +127,12 @@ def main():
 
     print("+", " ".join(cmd))
     subprocess.run(cmd, cwd=HERE, check=True)
-    exe = os.path.join(HERE, "dist", "pdf-diff-viewer" + (".exe" if os.name == "nt" else ""))
-    print(f"\nDone: {exe}")
+    exe_name = "pdf-diff-viewer" + (".exe" if os.name == "nt" else "")
+    if args.onedir:
+        print(f"\nDone: {os.path.join(HERE, 'dist', 'pdf-diff-viewer', exe_name)}")
+        print("Ship the whole dist/pdf-diff-viewer folder (zip it).")
+    else:
+        print(f"\nDone: {os.path.join(HERE, 'dist', exe_name)}")
 
 
 if __name__ == "__main__":

@@ -63,6 +63,17 @@ Result: `dist/pdf-diff-viewer` (`dist\pdf-diff-viewer.exe` on Windows),
 ~50 MB. Job data is stored in `~/.pdf-diff-viewer/data` and cleaned up
 after the usual TTL.
 
+**Faster startup (recommended on Windows):** add `--onedir` to build a
+folder instead of a single file — the app files sit next to the exe, so
+nothing is unpacked at launch and startup is near-instant:
+
+```bash
+python build_exe.py --onedir
+```
+
+Ship the whole `dist/pdf-diff-viewer/` folder (zip it); users run the
+`pdf-diff-viewer.exe` inside it.
+
 Notes:
 - Without a bundled/vendored git, the executable uses git from PATH, or
   falls back to difflib (moves shown as delete + add).
