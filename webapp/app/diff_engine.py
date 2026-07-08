@@ -30,7 +30,113 @@ class GitDiffError(Exception):
     """Raised when git diff fails or its output cannot be parsed coherently."""
 
 
+def _monotonic_alignment(short_pos, long_pos):
+    """
+    Order-preserving minimal-cost matching of every item in `short_pos`
+    to a distinct item in `long_pos` (both sorted, values in [0, 1]).
+    Returns [(short_idx, long_idx), ...].
+    """
+    n, m = len(short_pos), len(long_pos)
+    INF = float("inf")
+    dp = [[INF] * (m + 1) for _ in range(n + 1)]
+    for j in range(m + 1):
+        dp[0][j] = 0.0
+    for i in range(1, n + 1):
+        for j in range(i, m - n + i + 1):
+            skip = dp[i][j - 1]
+            take = dp[i - 1][j - 1] + abs(short_pos[i - 1] - long_pos[j - 1])
+            dp[i][j] = take if take <= skip else skip
+    pairs = []
+    i, j = n, m
+    while i > 0:
+        if dp[i][j] == dp[i][j - 1] and j > i:
+            j -= 1
+        else:
+            pairs.append((i - 1, j - 1))
+            i -= 1
+            j -= 1
+    pairs.reverse()
+    return pairs
+
+
 _HYPHEN_CHARS = "-‐‑­"  # hyphen, unicode hyphens, soft hyphen
+
+# column detection (conservative: only clean 2-column layouts reorder)
+COLUMN_SPAN_SHARE = 0.55      # blocks wider than this share of the page span it
+COLUMN_MIN_GUTTER_PT = 18
+COLUMN_MIN_HEIGHT_SHARE = 0.3
+COLUMN_MIN_OVERLAP = 0.5
+
+
+def _order_blocks(block_boxes, page_width):
+    """
+    Reading-order sort keys for a page's blocks, or None to keep the
+    historical (top-left y, x) order. Wide blocks (titles, full-width
+    paragraphs) split the page into vertical segments; if a segment's
+    narrow blocks form exactly two x-clusters separated by a clear gutter,
+    both tall and vertically overlapping, that segment reads left column
+    first, then right. Anything else keeps the default order, so
+    single-column documents are ordered exactly as before.
+    """
+    if not block_boxes:
+        return None
+    spanning = sorted(
+        (bno for bno, bb in block_boxes.items()
+         if (bb[2] - bb[0]) > COLUMN_SPAN_SHARE * page_width),
+        key=lambda bno: (block_boxes[bno][1], block_boxes[bno][0]))
+
+    def segment_of(bb_top):
+        return sum(1 for s in spanning if block_boxes[s][3] <= bb_top + 1)
+
+    segments = defaultdict(list)
+    for bno, bb in block_boxes.items():
+        if bno not in spanning:
+            segments[segment_of(bb[1])].append(bno)
+
+    columns = {}   # block_no -> 0 (left) / 1 (right)
+    any_columns = False
+    for seg_blocks in segments.values():
+        if len(seg_blocks) < 2:
+            continue
+        # merge block x-intervals into clusters (10pt slack)
+        intervals = sorted((block_boxes[b][0], block_boxes[b][2], b) for b in seg_blocks)
+        clusters = []
+        for x0, x1, bno in intervals:
+            if clusters and x0 <= clusters[-1]["x1"] + 10:
+                clusters[-1]["x1"] = max(clusters[-1]["x1"], x1)
+                clusters[-1]["blocks"].append(bno)
+            else:
+                clusters.append({"x0": x0, "x1": x1, "blocks": [bno]})
+        if len(clusters) != 2:
+            continue
+        if clusters[1]["x0"] - clusters[0]["x1"] < COLUMN_MIN_GUTTER_PT:
+            continue
+        spans = []
+        for c in clusters:
+            spans.append((min(block_boxes[b][1] for b in c["blocks"]),
+                          max(block_boxes[b][3] for b in c["blocks"])))
+        heights = [y1 - y0 for y0, y1 in spans]
+        seg_h = max(s[1] for s in spans) - min(s[0] for s in spans)
+        if seg_h <= 0 or min(heights) < COLUMN_MIN_HEIGHT_SHARE * seg_h:
+            continue
+        overlap = min(spans[0][1], spans[1][1]) - max(spans[0][0], spans[1][0])
+        if overlap < COLUMN_MIN_OVERLAP * min(heights):
+            continue
+        for col, c in enumerate(clusters):
+            for b in c["blocks"]:
+                columns[b] = col
+        any_columns = True
+
+    if not any_columns:
+        return None
+
+    keys = {}
+    for bno, bb in block_boxes.items():
+        if bno in spanning:
+            keys[bno] = (segment_of(bb[1]), 2, bb[1], bb[0])
+        else:
+            keys[bno] = (segment_of(bb[1]), columns.get(bno, 0), bb[1], bb[0])
+    return keys
 
 
 def _join_hyphenated(all_words_data):
@@ -81,6 +187,7 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
         else:
             words_data = page.get_text("words")
         top_left_in_block = dict()
+        block_boxes = dict()
 
         grouped_lines = []
         for word_info in words_data:
@@ -90,11 +197,17 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
 
             if block_no not in top_left_in_block:
                 top_left_in_block[block_no] = x0, y0
+                block_boxes[block_no] = [x0, y0, x1, y1]
             else:
                 if y0 < top_left_in_block[block_no][1] or (
                     y0 == top_left_in_block[block_no][1] and x0 < top_left_in_block[block_no][0]
                 ):
                     top_left_in_block[block_no] = x0, y0
+                bb = block_boxes[block_no]
+                bb[0] = min(bb[0], x0)
+                bb[1] = min(bb[1], y0)
+                bb[2] = max(bb[2], x1)
+                bb[3] = max(bb[3], y1)
 
             for line_group in grouped_lines:
                 if abs(line_group['y_center'] - word_center_y) < LINE_TOLERANCE_Y and line_group['block_no'] == block_no:
@@ -110,11 +223,17 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
                     'block_no': block_no,
                 })
 
-        grouped_lines.sort(key=lambda lg: (
-            top_left_in_block[lg['block_no']][1],
-            top_left_in_block[lg['block_no']][0],
-            lg['y_center'],
-        ))
+        block_keys = _order_blocks(block_boxes, page.rect.width)
+        if block_keys is None:
+            # historical order: block top-left (y, x), then line y
+            grouped_lines.sort(key=lambda lg: (
+                top_left_in_block[lg['block_no']][1],
+                top_left_in_block[lg['block_no']][0],
+                lg['y_center'],
+            ))
+        else:
+            # column-aware order: left column before right within a segment
+            grouped_lines.sort(key=lambda lg: block_keys[lg['block_no']] + (lg['y_center'],))
 
         for line_idx, line_group in enumerate(grouped_lines):
             line_group['words'].sort(key=lambda w: w[0])
@@ -343,23 +462,28 @@ class GitSequenceMatcher:
                 if g_tag in ['moved_delete', 'moved_insert']:
                     moved_candidates.setdefault(g_content, []).append((g_a1, g_b1, g_tag, idx))
 
+            # Pair by closest relative document position (order-preserving),
+            # so repeated strings (boilerplate, headings) pair with the
+            # matching copy instead of the first free one.
             is_moved_flags = {}
+            len_a = max(1, len(self.a))
+            len_b = max(1, len(self.b))
             for content, candidates in moved_candidates.items():
                 deletes = [c for c in candidates if c[2] == 'moved_delete']
                 inserts = [c for c in candidates if c[2] == 'moved_insert']
-                matched_deletes = set()
-                matched_inserts = set()
-                for d_a1, d_b1, d_tag, d_idx in deletes:
-                    if d_idx in matched_deletes:
-                        continue
-                    for i_a1, i_b1, i_tag, i_idx in inserts:
-                        if i_idx in matched_inserts:
-                            continue
-                        is_moved_flags[d_idx] = True
-                        is_moved_flags[i_idx] = True
-                        matched_deletes.add(d_idx)
-                        matched_inserts.add(i_idx)
-                        break
+                if not deletes or not inserts:
+                    continue
+                d_pos = [c[0] / len_a for c in deletes]
+                i_pos = [c[1] / len_b for c in inserts]
+                if len(deletes) <= len(inserts):
+                    matched = [(deletes[si][3], inserts[li][3])
+                               for si, li in _monotonic_alignment(d_pos, i_pos)]
+                else:
+                    matched = [(deletes[li][3], inserts[si][3])
+                               for si, li in _monotonic_alignment(i_pos, d_pos)]
+                for d_idx, i_idx in matched:
+                    is_moved_flags[d_idx] = True
+                    is_moved_flags[i_idx] = True
 
             # --- Consolidation into difflib-style opcodes (with is_moved flag) ---
             final_opcodes_pre_replace = []

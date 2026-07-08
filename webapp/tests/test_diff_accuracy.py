@@ -215,6 +215,36 @@ def test_html_report(fx):
           'class="cut"' in html_text and 'class="add"' in html_text)
 
 
+def test_columns(fx):
+    doc = fitz.open(fx("columns_a.pdf"))
+    order = [w["text"] for w in extract_words_with_styles(doc)]
+    doc.close()
+    check("two-column page reads left column first",
+          order[0] == "First" and order[-1] == "last", " ".join(order[:5]) + " …")
+    res = run_pipeline(fx("columns_a.pdf"), fx("columns_b.pdf"))
+    check("column pair -> exactly the 1 real change",
+          len(res["changes"]) == 1 and res["changes"][0]["type"] == "modified",
+          f"{[(c['type'], c['snippet'][:40]) for c in res['changes']]}")
+
+
+def test_moved_and_edited(fx):
+    res = run_pipeline(fx("moved_edit_a.pdf"), fx("moved_edit_b.pdf"))
+    moved = [c for c in res["changes"] if c["type"] == "moved" and c.get("edited")]
+    check("moved+edited paragraph becomes one change",
+          len(moved) == 1 and len(res["changes"]) == 1,
+          f"{[(c['type'], c.get('edited'), c['snippet'][:40]) for c in res['changes']]}")
+    check("moved+edited carries an inline sub-diff",
+          bool(moved) and "inline" in moved[0]
+          and any(chg for _, chg in moved[0]["inline"]["b"]))
+
+
+def test_monotonic_alignment():
+    pairs = diff_engine._monotonic_alignment([0.8], [0.1, 0.75])
+    check("position pairing picks the nearest copy", pairs == [(0, 1)], str(pairs))
+    pairs2 = diff_engine._monotonic_alignment([0.1, 0.9], [0.05, 0.5, 0.95])
+    check("position pairing stays monotonic", pairs2 == [(0, 0), (1, 2)], str(pairs2))
+
+
 def test_difflib_fallback_reports_error():
     a = [{"text": t, "unique_id": None, "highlight_color": None} for t in "alpha bravo charlie".split()]
     b = [{"text": t, "unique_id": None, "highlight_color": None} for t in "alpha bravo delta".split()]
@@ -249,6 +279,9 @@ def main():
     test_furniture(fx)
     test_emph_rects(fx)
     test_html_report(fx)
+    test_columns(fx)
+    test_moved_and_edited(fx)
+    test_monotonic_alignment()
     test_difflib_fallback_reports_error()
 
     print("\n" + ("ALL CHECKS PASSED" if not failures else f"FAILED: {failures}"))

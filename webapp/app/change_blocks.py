@@ -17,6 +17,10 @@ ANCHOR_Y_BAND_PT = 30
 MAX_MOVE_PAIR_WORDS = 30000
 # minimum char-level similarity for refining a replaced word pair
 CHAR_DIFF_MIN_RATIO = 0.4
+# moved-and-edited detection: candidate deleted/added block pairs
+MOVE_EDIT_MIN_WORDS = 8
+MOVE_EDIT_MIN_RATIO = 0.75
+MOVE_EDIT_MAX_BLOCKS = 200
 
 
 def _norm_fn(options):
@@ -234,6 +238,61 @@ def _pair_moved_blocks(blocks, words_a, words_b, norm):
     return removed
 
 
+def _pair_edited_moves(blocks, words_a, words_b, norm):
+    """
+    Text that was moved AND slightly edited fails the exact-content move
+    pairing and shows up as an unrelated deletion + addition. This pass
+    pairs large deleted/added blocks of similar size and high token
+    similarity into one "moved & edited" entry with an inline sub-diff.
+    Returns the ids of deleted blocks that were merged away.
+    """
+    dels = [b for b in blocks if b["type"] == "deleted"
+            and b["_a_range"][1] - b["_a_range"][0] >= MOVE_EDIT_MIN_WORDS]
+    adds = [b for b in blocks if b["type"] == "added"
+            and b["_b_range"][1] - b["_b_range"][0] >= MOVE_EDIT_MIN_WORDS]
+    if not dels or not adds or max(len(dels), len(adds)) > MOVE_EDIT_MAX_BLOCKS:
+        return set()
+
+    del_tokens = {b["id"]: [norm(w["text"]) for w in words_a[slice(*b["_a_range"])]]
+                  for b in dels}
+    add_tokens = {b["id"]: [norm(w["text"]) for w in words_b[slice(*b["_b_range"])]]
+                  for b in adds}
+    candidates = []
+    for db in dels:
+        ta = del_tokens[db["id"]]
+        sa = set(ta)
+        for ab in adds:
+            tb = add_tokens[ab["id"]]
+            if not 0.7 <= len(tb) / len(ta) <= 1.43:  # sizes within ±30%
+                continue
+            sb = set(tb)
+            if len(sa & sb) < 0.5 * min(len(sa), len(sb)):
+                continue
+            ratio = difflib.SequenceMatcher(None, ta, tb, autojunk=False).ratio()
+            if ratio >= MOVE_EDIT_MIN_RATIO:
+                candidates.append((ratio, db, ab))
+
+    candidates.sort(key=lambda c: -c[0])
+    used, removed = set(), set()
+    for ratio, db, ab in candidates:
+        if db["id"] in used or ab["id"] in used:
+            continue
+        used.update((db["id"], ab["id"]))
+        wa = words_a[slice(*db["_a_range"])]
+        wb = words_b[slice(*ab["_b_range"])]
+        ab["type"] = "moved"
+        ab["edited"] = True
+        ab["a"] = _side_payload(wa)
+        ab["text_a"] = _full_text(wa)
+        ab["anchor_a"] = {"page": wa[0]["page_num"], "y": round(wa[0]["y0"], 2)}
+        ab["_a_range"] = db["_a_range"]
+        ab["inline"] = _inline_runs(wa, wb, norm)
+        for w in wa + wb:  # annotated PDFs match the viewer's blue
+            w["highlight_color"] = "blue"
+        removed.add(db["id"])
+    return removed
+
+
 def build_change_blocks(words_a, words_b, opcodes, options=None):
     """
     Returns (changes, counts). Walks opcodes with the same running counters
@@ -304,6 +363,9 @@ def build_change_blocks(words_a, words_b, opcodes, options=None):
 
     consumed = _pair_moved_blocks(blocks, words_a, words_b, norm)
     blocks = [b for b in blocks if b["id"] not in consumed]
+
+    merged_away = _pair_edited_moves(blocks, words_a, words_b, norm)
+    blocks = [b for b in blocks if b["id"] not in merged_away]
 
     counts = {"added": 0, "deleted": 0, "modified": 0, "moved": 0, "words_changed": 0}
     changes = []

@@ -217,6 +217,22 @@ def make_columns(out_dir):
     write_lines_pdf(os.path.join(out_dir, "columns_b.pdf"), [_two_column_page(left_b, right)])
 
 
+def make_moved_edit(out_dir):
+    # a paragraph moves to the end AND several words change; the edits sit
+    # close together (every ~4 short words) so no unchanged run reaches
+    # git's 20-char moved-block threshold: the move degrades to a plain
+    # deletion + addition, the case the moved-and-edited pass repairs
+    moved = ["Team plans grow fast with new tools and more",
+             "ideas that help us ship good work soon today"]
+    moved_edited = ["Team plans scale fast with new apps and more",
+                    "ideas which help us ship great work soon today"]
+    others = ["Alpha section text stays where it always was before anything else",
+              "Beta section keeps its position with several more words of content",
+              "Gamma section also remains unchanged in place with steady text"]
+    write_lines_pdf(os.path.join(out_dir, "moved_edit_a.pdf"), [moved + others])
+    write_lines_pdf(os.path.join(out_dir, "moved_edit_b.pdf"), [others + moved_edited])
+
+
 def make_fixtures(out_dir):
     make_identical(out_dir)
     make_unicode(out_dir)
@@ -224,6 +240,7 @@ def make_fixtures(out_dir):
     make_headers(out_dir)
     make_numbers(out_dir)
     make_columns(out_dir)
+    make_moved_edit(out_dir)
     make_small(out_dir)
     print("fixture pairs written:", out_dir)
 
