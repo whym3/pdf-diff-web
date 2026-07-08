@@ -6,9 +6,21 @@ and is distributed under the same license, see `../LICENSE`).
 
 - Drop your **original** and **modified** PDFs into the two boxes.
 - Differences are highlighted in the side-by-side view:
-  **red** = deleted, **green** = added, **blue** = moved.
-- The left dashboard lists every change; clicking a change (or a highlight in
-  either PDF) scrolls to and flashes the corresponding spot in the other PDF.
+  **red** = deleted, **green** = added, **orange** = edited, **blue** = moved.
+- The left dashboard lists every change with an old→new preview; the exact
+  characters that changed inside a word are marked in the list and on the
+  page images. Clicking a change (or a highlight in either PDF) scrolls to
+  and flashes the corresponding spot in the other PDF.
+- Comparison options: ignore case / quote style / ligatures / number
+  formatting ("1,000" = "1000"), join words split across line ends, and
+  skip repeating headers, footers and page numbers. Options can be changed
+  from the viewer (⚙ Settings) and re-run without re-uploading.
+- Invisible differences (non-breaking spaces, soft hyphens, dash variants)
+  are never reported.
+- A paragraph that was moved *and* slightly reworded shows as one
+  "moved & edited" entry; clean two-column layouts compare in natural
+  reading order.
+- Printable report (toolbar → Report) for sharing results by mail/print.
 - Pages are rendered lazily and evicted as you scroll, so 400–500 page
   documents stay fast and memory-flat in the browser.
 - Text search (Ctrl+F) finds phrases in both PDFs and jumps between matches.
