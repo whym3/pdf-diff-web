@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Diff Viewer</title>
+<script>
+  document.documentElement.dataset.theme =
+    localStorage.getItem('pdfdiff-theme') ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+
+<!-- ======================= Upload screen ======================= -->
+<section id="upload-screen">
+  <header class="upload-header">
+    <h1>PDF Diff Viewer</h1>
+    <p>Compare two PDFs word by word — deletions in <span class="tag tag-red">red</span>,
+       additions in <span class="tag tag-green">green</span>, moved text in <span class="tag tag-blue">blue</span>.</p>
+  </header>
+
+  <div class="dropzones">
+    <div class="dropzone" id="drop-a" tabindex="0">
+      <input type="file" accept="application/pdf,.pdf" hidden>
+      <div class="dz-icon">&#128196;</div>
+      <div class="dz-title">Drop your <strong>original</strong> PDF here</div>
+      <div class="dz-sub">or click to browse</div>
+      <div class="dz-file" hidden></div>
+    </div>
+    <div class="dz-arrow">&#8594;</div>
+    <div class="dropzone" id="drop-b" tabindex="0">
+      <input type="file" accept="application/pdf,.pdf" hidden>
+      <div class="dz-icon">&#128221;</div>
+      <div class="dz-title">Drop your <strong>modified</strong> PDF here</div>
+      <div class="dz-sub">or click to browse</div>
+      <div class="dz-file" hidden></div>
+    </div>
+  </div>
+
+  <div class="upload-options">
+    <label><input type="checkbox" id="opt-case" checked> Ignore case</label>
+    <label><input type="checkbox" id="opt-quotes" checked> Ignore curly/straight quote differences</label>
+    <label><input type="checkbox" id="opt-ligatures" checked> Expand ligatures</label>
+  </div>
+
+  <button id="btn-compare" disabled>Compare PDFs</button>
+
+  <div id="upload-progress" hidden>
+    <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+    <div id="progress-label">Uploading…</div>
+  </div>
+  <div id="upload-error" class="error-box" hidden></div>
+</section>
+
+<!-- ======================= Viewer screen ======================= -->
+<section id="viewer-screen" hidden>
+  <header id="toolbar">
+    <button id="dash-collapse" title="Show / hide change list">&#9776;</button>
+    <button id="btn-new" title="Start a new comparison">&#8592; New</button>
+    <div class="tb-group" id="change-nav">
+      <button id="btn-prev" title="Previous change (p)">&#9650;</button>
+      <span id="change-pos">–</span>
+      <button id="btn-next" title="Next change (n)">&#9660;</button>
+    </div>
+    <div class="tb-group">
+      <button id="btn-zoom-out" title="Zoom out">&#8722;</button>
+      <span id="zoom-label">100%</span>
+      <button id="btn-zoom-in" title="Zoom in">+</button>
+      <button id="btn-fit" title="Fit width">Fit</button>
+    </div>
+    <label class="tb-group sync-toggle">
+      <input type="checkbox" id="chk-sync" checked> Sync scroll
+    </label>
+    <div class="tb-group" id="search-box">
+      <input type="search" id="search-input" placeholder="Search text&hellip; (Ctrl+F)" autocomplete="off">
+      <button id="search-prev" title="Previous match (Shift+Enter)">&#9650;</button>
+      <button id="search-next" title="Next match (Enter)">&#9660;</button>
+      <span id="search-count"></span>
+    </div>
+    <div class="tb-spacer"></div>
+    <div class="tb-group">
+      <a id="dl-x" href="#" download>&#8595; Download Excel</a>
+      <a id="dl-a" href="#" download>&#8595; Download original file</a>
+      <a id="dl-b" href="#" download>&#8595; Download modified file</a>
+    </div>
+  </header>
+
+  <div id="warning-banner" hidden></div>
+
+  <div id="viewer-body">
+    <aside id="dashboard">
+      <div id="dash-summary"></div>
+      <div id="dash-filters">
+        <button class="chip active" data-filter="all">All</button>
+        <button class="chip chip-green" data-filter="added">Added</button>
+        <button class="chip chip-red" data-filter="deleted">Deleted</button>
+        <button class="chip chip-orange" data-filter="modified">Modified</button>
+        <button class="chip chip-blue" data-filter="moved">Moved</button>
+      </div>
+      <div id="dash-list"></div>
+    </aside>
+
+    <div class="pane-wrap">
+      <div class="pane-title">Original</div>
+      <div class="pane" id="pane-a"></div>
+    </div>
+    <div class="pane-wrap">
+      <div class="pane-title">Modified</div>
+      <div class="pane" id="pane-b"></div>
+    </div>
+  </div>
+</section>
+
+<label id="theme-switch" title="Toggle light / dark mode">
+  <span class="ts-icon">&#9728;&#65039;</span>
+  <input type="checkbox" id="chk-theme">
+  <span class="ts-track"><span class="ts-thumb"></span></span>
+  <span class="ts-icon">&#127769;</span>
+</label>
+
+<script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

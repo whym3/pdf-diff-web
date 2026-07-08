@@ -1,0 +1,191 @@
+"""Job lifecycle: directories, status files, the compare worker, TTL cleanup."""
+
+import json
+import os
+import secrets
+import shutil
+import tempfile
+import time
+
+from concurrent.futures import ThreadPoolExecutor
+
+import fitz
+
+from . import config
+from .change_blocks import build_anchors, build_change_blocks
+from .diff_engine import (
+    align_words,
+    apply_annotations_to_pdf_pages,
+    extract_words_with_styles,
+)
+
+# Words below this total on both sides -> likely scanned/image-only PDFs.
+MIN_WORDS_WARNING = 20
+
+_executor = ThreadPoolExecutor(max_workers=config.MAX_WORKERS)
+_git_usable = False
+
+
+def set_git_usable(value: bool):
+    global _git_usable
+    _git_usable = value
+
+
+def job_dir(job_id: str) -> str:
+    # job ids are token_urlsafe: reject anything path-like defensively
+    if not job_id or any(c in job_id for c in "/\\."):
+        raise KeyError(job_id)
+    path = os.path.join(config.JOBS_DIR, job_id)
+    if not os.path.isdir(path):
+        raise KeyError(job_id)
+    return path
+
+
+def touch(jdir: str):
+    marker = os.path.join(jdir, "touched")
+    try:
+        with open(marker, "a"):
+            os.utime(marker, None)
+    except OSError:
+        pass
+
+
+def _write_status(jdir: str, **fields):
+    path = os.path.join(jdir, "status.json")
+    current = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                current = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            pass
+    current.update(fields)
+    fd, tmp = tempfile.mkstemp(dir=jdir, suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(current, f)
+    os.replace(tmp, path)
+
+
+def read_status(jdir: str) -> dict:
+    try:
+        with open(os.path.join(jdir, "status.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {"status": "error", "phase": None, "progress": 0, "error": "status unavailable"}
+
+
+def create_job() -> str:
+    """Creates the job directory; caller then streams the uploads into it."""
+    os.makedirs(config.JOBS_DIR, exist_ok=True)
+    job_id = secrets.token_urlsafe(16)
+    jdir = os.path.join(config.JOBS_DIR, job_id)
+    os.makedirs(jdir)
+    _write_status(jdir, status="queued", phase="queued", progress=0.0,
+                  error=None, created_at=time.time())
+    touch(jdir)
+    return job_id
+
+
+def set_names(job_id: str, orig_name: str, mod_name: str):
+    jdir = job_dir(job_id)
+    _write_status(jdir, orig_name=(orig_name or "original.pdf")[:120],
+                  mod_name=(mod_name or "modified.pdf")[:120])
+
+
+def submit(job_id: str, options: dict):
+    jdir = job_dir(job_id)
+    _executor.submit(_run_compare_safe, jdir, options)
+
+
+def delete_job(job_id: str):
+    shutil.rmtree(job_dir(job_id), ignore_errors=True)
+
+
+def _run_compare_safe(jdir: str, options: dict):
+    try:
+        _run_compare(jdir, options)
+    except Exception as e:
+        _write_status(jdir, status="error", phase="failed", error=str(e)[:500])
+
+
+def _run_compare(jdir: str, options: dict):
+    ignore_ligatures = bool(options.get("ignore_ligatures"))
+    case_insensitive = bool(options.get("case_insensitive"))
+    ignore_quotes = bool(options.get("ignore_quotes"))
+
+    docs = {}
+    words = {}
+    manifest = {"zoom_buckets": config.ZOOM_BUCKETS}
+    for side, progress in (("a", 0.05), ("b", 0.20)):
+        _write_status(jdir, status="processing", phase=f"extracting_{side}", progress=progress)
+        doc = fitz.open(os.path.join(jdir, f"upload_{side}.pdf"))
+        # extract_words_with_styles normalizes rotation in place; the copy
+        # saved below is the geometry every rendered page and rect refers to.
+        words[side] = extract_words_with_styles(doc, ignore_ligatures=ignore_ligatures)
+        doc.save(os.path.join(jdir, f"norm_{side}.pdf"))
+        manifest[side] = {
+            "page_count": doc.page_count,
+            "pages": [{"w": round(p.rect.width, 2), "h": round(p.rect.height, 2)} for p in doc],
+        }
+        docs[side] = doc
+
+    warning = None
+    if len(words["a"]) + len(words["b"]) < MIN_WORDS_WARNING:
+        warning = "The documents contain almost no extractable text (scanned images?). Comparison may be empty."
+
+    _write_status(jdir, phase="aligning", progress=0.35,
+                  pages={"a": manifest["a"]["page_count"], "b": manifest["b"]["page_count"]})
+    opcodes, engine = align_words(words["a"], words["b"],
+                                  case_insensitive=case_insensitive,
+                                  ignore_quotes=ignore_quotes,
+                                  use_git=_git_usable and not config.FORCE_DIFFLIB)
+
+    _write_status(jdir, phase="building_results", progress=0.70)
+    changes, counts = build_change_blocks(words["a"], words["b"], opcodes)
+    anchors_a, anchors_b = build_anchors(words["a"], words["b"])
+
+    result_dir = os.path.join(jdir, "result")
+    os.makedirs(result_dir, exist_ok=True)
+
+    def dump(name, obj):
+        fd, tmp = tempfile.mkstemp(dir=result_dir, suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+        os.replace(tmp, os.path.join(result_dir, name))
+
+    dump("manifest.json", manifest)
+    dump("changes.json", {"changes": changes, "counts": counts,
+                          "engine": engine, "warning": warning})
+    dump("anchors_a.json", anchors_a)
+    dump("anchors_b.json", anchors_b)
+    for side in ("a", "b"):
+        dump(f"words_{side}.json",
+             [[w["text"], w["page_num"],
+               round(w["x0"], 2), round(w["y0"], 2),
+               round(w["x1"], 2), round(w["y1"], 2)] for w in words[side]])
+
+    _write_status(jdir, phase="annotating", progress=0.90)
+    for side in ("a", "b"):
+        apply_annotations_to_pdf_pages(docs[side], words[side])
+        docs[side].save(os.path.join(result_dir, f"annotated_{side}.pdf"))
+        docs[side].close()
+
+    _write_status(jdir, status="done", phase="done", progress=1.0,
+                  engine=engine, warning=warning)
+
+
+def sweep_expired():
+    """Deletes job dirs whose last touch is older than the TTL."""
+    if not os.path.isdir(config.JOBS_DIR):
+        return
+    now = time.time()
+    for entry in os.scandir(config.JOBS_DIR):
+        if not entry.is_dir():
+            continue
+        marker = os.path.join(entry.path, "touched")
+        try:
+            last = os.stat(marker).st_mtime
+        except OSError:
+            last = entry.stat().st_mtime
+        if now - last > config.JOB_TTL_S:
+            shutil.rmtree(entry.path, ignore_errors=True)

@@ -1,0 +1,21 @@
+services:
+  pdfdiff:
+    build: .
+    ports:
+      - "8000:8000"
+    # Job data (uploads, rendered pages) lives in RAM and vanishes with the
+    # container. On a low-RAM host, replace the tmpfs with a named volume:
+    #   volumes:
+    #     - pdfdiff-data:/data
+    tmpfs:
+      - /data:size=4g,mode=1777
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+# volumes:
+#   pdfdiff-data:
