@@ -7,6 +7,7 @@ Builds the change dashboard payload from aligned word lists + opcodes:
 import difflib
 
 from .diff_engine import merge_line_rects
+from .normalize import norm_token
 
 SNIPPET_HEAD = 8
 SNIPPET_TAIL = 4
@@ -14,12 +15,18 @@ EXPORT_TEXT_CAP = 400
 ANCHOR_Y_BAND_PT = 30
 # above this many moved words per side, skip fine-grained move pairing
 MAX_MOVE_PAIR_WORDS = 30000
+# minimum char-level similarity for refining a replaced word pair
+CHAR_DIFF_MIN_RATIO = 0.4
 
-_QUOTE_MAP = str.maketrans({"‘": "'", "’": "'", "ʼ": "'", "“": '"', "”": '"'})
 
-
-def _norm_word(text):
-    return text.translate(_QUOTE_MAP).lower()
+def _norm_fn(options):
+    """Word normalizer matching the options the aligner used, so move
+    pairing and inline diffs agree with the alignment."""
+    options = options or {}
+    ci = bool(options.get("case_insensitive"))
+    fq = bool(options.get("ignore_quotes"))
+    fn = bool(options.get("ignore_numbers"))
+    return lambda t: norm_token(t, case_insensitive=ci, fold_quotes=fq, fold_numbers=fn)
 
 
 def _snippet(words):
@@ -34,6 +41,101 @@ def _full_text(words):
     if len(text) > EXPORT_TEXT_CAP:
         text = text[:EXPORT_TEXT_CAP] + "…"
     return text
+
+
+def _append_run(runs, text, changed):
+    if not text:
+        return
+    if runs and runs[-1][1] == changed:
+        runs[-1][0] += text
+    else:
+        runs.append([text, changed])
+
+
+def _sep(runs):
+    if runs:
+        runs[-1][0] += " "
+
+
+def _char_refine(runs_a, runs_b, word_a, word_b):
+    """
+    Char-level diff of a similar replaced word pair. Appends mixed runs and
+    records the changed spans on the word dicts (word["_emph"]) so page
+    overlays can emphasize the exact characters later.
+    """
+    ta, tb = word_a["text"], word_b["text"]
+    spans_a, spans_b = [], []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            _append_run(runs_a, ta[i1:i2], False)
+            _append_run(runs_b, tb[j1:j2], False)
+        else:
+            if i2 > i1:
+                _append_run(runs_a, ta[i1:i2], True)
+                spans_a.append((i1, i2))
+            if j2 > j1:
+                _append_run(runs_b, tb[j1:j2], True)
+                spans_b.append((j1, j2))
+    if spans_a:
+        word_a["_emph"] = spans_a
+    if spans_b:
+        word_b["_emph"] = spans_b
+
+
+def _cap_runs(runs, cap=EXPORT_TEXT_CAP):
+    total = 0
+    for n, (text, changed) in enumerate(runs):
+        if total + len(text) > cap:
+            return runs[:n] + [[text[:max(0, cap - total)] + "…", changed]]
+        total += len(text)
+    return runs
+
+
+def _inline_runs(wa, wb, norm):
+    """
+    Old→new preview of a modified block: [[text, changed], ...] per side,
+    word-aligned with char-level refinement for similar word pairs. The
+    concatenated run texts reconstruct the block text (capped like
+    _full_text).
+    """
+    seq_a = [norm(w["text"]) for w in wa]
+    seq_b = [norm(w["text"]) for w in wb]
+    sm = difflib.SequenceMatcher(None, seq_a, seq_b, autojunk=False)
+    runs_a, runs_b = [], []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == 'equal':
+            for k in range(i2 - i1):
+                _sep(runs_a)
+                _append_run(runs_a, wa[i1 + k]["text"], False)
+                _sep(runs_b)
+                _append_run(runs_b, wb[j1 + k]["text"], False)
+        elif tag == 'delete':
+            for k in range(i1, i2):
+                _sep(runs_a)
+                _append_run(runs_a, wa[k]["text"], True)
+        elif tag == 'insert':
+            for k in range(j1, j2):
+                _sep(runs_b)
+                _append_run(runs_b, wb[k]["text"], True)
+        else:  # replace: pair words positionally, refine similar pairs
+            na, nb = i2 - i1, j2 - j1
+            for k in range(max(na, nb)):
+                word_a = wa[i1 + k] if k < na else None
+                word_b = wb[j1 + k] if k < nb else None
+                if (word_a and word_b and
+                        difflib.SequenceMatcher(None, word_a["text"], word_b["text"]).ratio()
+                        >= CHAR_DIFF_MIN_RATIO):
+                    _sep(runs_a)
+                    _sep(runs_b)
+                    _char_refine(runs_a, runs_b, word_a, word_b)
+                else:
+                    if word_a:
+                        _sep(runs_a)
+                        _append_run(runs_a, word_a["text"], True)
+                    if word_b:
+                        _sep(runs_b)
+                        _append_run(runs_b, word_b["text"], True)
+    return {"a": _cap_runs(runs_a), "b": _cap_runs(runs_b)}
 
 
 def _side_payload(words):
@@ -76,7 +178,7 @@ def _anchor_near(words, index):
     return {"page": 0, "y": 0}
 
 
-def _pair_moved_blocks(blocks, words_a, words_b):
+def _pair_moved_blocks(blocks, words_a, words_b, norm):
     """
     Word-level pairing of moved text. git's --color-moved flags moved words
     on each side but carries no source<->destination association, and the two
@@ -99,8 +201,8 @@ def _pair_moved_blocks(blocks, words_a, words_b):
     if max(len(a_idx), len(b_idx)) > MAX_MOVE_PAIR_WORDS:
         return removed
 
-    seq_a = [_norm_word(words_a[i]["text"]) for i in a_idx]
-    seq_b = [_norm_word(words_b[i]["text"]) for i in b_idx]
+    seq_a = [norm(words_a[i]["text"]) for i in a_idx]
+    seq_b = [norm(words_b[i]["text"]) for i in b_idx]
     sm = difflib.SequenceMatcher(None, seq_a, seq_b, autojunk=False)
     b2a = {}
     for m in sm.get_matching_blocks():
@@ -132,11 +234,12 @@ def _pair_moved_blocks(blocks, words_a, words_b):
     return removed
 
 
-def build_change_blocks(words_a, words_b, opcodes):
+def build_change_blocks(words_a, words_b, opcodes, options=None):
     """
     Returns (changes, counts). Walks opcodes with the same running counters
     the aligner uses, so ranges always index the actual word lists.
     """
+    norm = _norm_fn(options)
     raw = []
     ia = 0
     ib = 0
@@ -181,7 +284,7 @@ def build_change_blocks(words_a, words_b, opcodes):
             btype = "moved" if entry["is_moved"] else "deleted"
         else:
             btype = "moved" if entry["is_moved"] else "added"
-        blocks.append({
+        block = {
             "id": f"chg-{n}",
             "type": btype,
             "moved_side": ("a" if entry["tag"] == 'delete' else "b") if entry["is_moved"] else None,
@@ -194,14 +297,20 @@ def build_change_blocks(words_a, words_b, opcodes):
             "anchor_b": _anchor_near(words_b, entry["b_range"][0] - 1),
             "_a_range": entry["a_range"],
             "_b_range": entry["b_range"],
-        })
+        }
+        if btype == "modified":
+            block["inline"] = _inline_runs(wa, wb, norm)
+        blocks.append(block)
 
-    consumed = _pair_moved_blocks(blocks, words_a, words_b)
+    consumed = _pair_moved_blocks(blocks, words_a, words_b, norm)
     blocks = [b for b in blocks if b["id"] not in consumed]
 
-    counts = {"added": 0, "deleted": 0, "modified": 0, "moved": 0}
+    counts = {"added": 0, "deleted": 0, "modified": 0, "moved": 0, "words_changed": 0}
     changes = []
     for n, block in enumerate(blocks):
+        na = block["_a_range"][1] - block["_a_range"][0]
+        nb = block["_b_range"][1] - block["_b_range"][0]
+        counts["words_changed"] += max(na, nb)
         block.pop("moved_side", None)
         block.pop("_a_range", None)
         block.pop("_b_range", None)

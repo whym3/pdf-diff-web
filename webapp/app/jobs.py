@@ -101,17 +101,27 @@ def delete_job(job_id: str):
     shutil.rmtree(job_dir(job_id), ignore_errors=True)
 
 
+def _user_error_message(e: Exception) -> str:
+    if isinstance(e, MemoryError):
+        return ("The computer ran out of memory while comparing these documents. "
+                "Try closing other programs, or compare smaller documents.")
+    return ("Something went wrong while comparing the documents. Please try again — "
+            "if it keeps failing, one of the PDFs may be damaged or unusually complex.")
+
+
 def _run_compare_safe(jdir: str, options: dict):
     try:
         _run_compare(jdir, options)
     except Exception as e:
-        _write_status(jdir, status="error", phase="failed", error=str(e)[:500])
+        _write_status(jdir, status="error", phase="failed", error=str(e)[:500],
+                      user_message=_user_error_message(e))
 
 
 def _run_compare(jdir: str, options: dict):
     ignore_ligatures = bool(options.get("ignore_ligatures"))
     case_insensitive = bool(options.get("case_insensitive"))
     ignore_quotes = bool(options.get("ignore_quotes"))
+    ignore_numbers = bool(options.get("ignore_numbers"))
 
     docs = {}
     words = {}
@@ -135,13 +145,20 @@ def _run_compare(jdir: str, options: dict):
 
     _write_status(jdir, phase="aligning", progress=0.35,
                   pages={"a": manifest["a"]["page_count"], "b": manifest["b"]["page_count"]})
-    opcodes, engine = align_words(words["a"], words["b"],
-                                  case_insensitive=case_insensitive,
-                                  ignore_quotes=ignore_quotes,
-                                  use_git=_git_usable and not config.FORCE_DIFFLIB)
+    git_expected = _git_usable and not config.FORCE_DIFFLIB
+    opcodes, engine, engine_error = align_words(words["a"], words["b"],
+                                                case_insensitive=case_insensitive,
+                                                ignore_quotes=ignore_quotes,
+                                                ignore_numbers=ignore_numbers,
+                                                use_git=git_expected)
+    if engine == "difflib" and git_expected:
+        note = ("Precise move detection was unavailable for this comparison, "
+                "so moved text may appear as deleted and added instead.")
+        warning = f"{warning} {note}" if warning else note
+        _write_status(jdir, engine_error=(engine_error or "")[:500])
 
     _write_status(jdir, phase="building_results", progress=0.70)
-    changes, counts = build_change_blocks(words["a"], words["b"], opcodes)
+    changes, counts = build_change_blocks(words["a"], words["b"], opcodes, options)
     anchors_a, anchors_b = build_anchors(words["a"], words["b"])
 
     result_dir = os.path.join(jdir, "result")

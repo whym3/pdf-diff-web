@@ -59,24 +59,29 @@ async def _save_upload(upload: UploadFile, dest: str):
         while chunk := await upload.read(UPLOAD_CHUNK):
             written += len(chunk)
             if written > limit:
-                raise HTTPException(413, f"file exceeds {config.MAX_UPLOAD_MB} MB limit")
+                raise HTTPException(
+                    413, f"That file is larger than the {config.MAX_UPLOAD_MB} MB limit. "
+                         "Please upload a smaller PDF.")
             out.write(chunk)
     if written == 0:
-        raise HTTPException(422, "empty file")
+        raise HTTPException(422, "The uploaded file is empty. Please choose a valid PDF.")
 
 
 def _validate_pdf(path: str, label: str):
     try:
         doc = fitz.open(path)
     except Exception:
-        raise HTTPException(422, f"{label} is not a valid PDF")
+        raise HTTPException(422, f"The {label} file could not be opened as a PDF — "
+                                 "it may be damaged. Please try re-saving or re-exporting it.")
     try:
         if not doc.is_pdf:
-            raise HTTPException(422, f"{label} is not a PDF document")
+            raise HTTPException(422, f"The {label} file is not a PDF document. "
+                                     "Please choose a PDF.")
         if doc.needs_pass:
-            raise HTTPException(422, f"{label} is password-protected")
+            raise HTTPException(422, f"The {label} file is password-protected. "
+                                     "Please remove the password and upload it again.")
         if doc.page_count == 0:
-            raise HTTPException(422, f"{label} has no pages")
+            raise HTTPException(422, f"The {label} file contains no pages.")
     finally:
         doc.close()
 

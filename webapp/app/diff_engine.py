@@ -20,6 +20,8 @@ from collections import defaultdict
 
 import fitz
 
+from .normalize import norm_token
+
 LINE_TOLERANCE_Y = 3
 GIT_TIMEOUT_S = 600
 
@@ -93,15 +95,14 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False):
     return all_words_data
 
 
-def helper_case_quotes(words_data1, words_data2, case_insensitive, ignore_quotes):
-    a_compare = [word_info["text"] for word_info in words_data1]
-    b_compare = [word_info["text"] for word_info in words_data2]
-    if case_insensitive:
-        a_compare = [word.lower() for word in a_compare]
-        b_compare = [word.lower() for word in b_compare]
-    if ignore_quotes:
-        a_compare = [word.replace("‘", "'").replace("’", "'").replace("ʼ", "'").replace('“', '"').replace('”', '"') for word in a_compare]
-        b_compare = [word.replace("‘", "'").replace("’", "'").replace("ʼ", "'").replace('“', '"').replace('”', '"') for word in b_compare]
+def helper_case_quotes(words_data1, words_data2, case_insensitive, ignore_quotes,
+                       ignore_numbers=False):
+    a_compare = [norm_token(w["text"], case_insensitive=case_insensitive,
+                            fold_quotes=ignore_quotes, fold_numbers=ignore_numbers)
+                 for w in words_data1]
+    b_compare = [norm_token(w["text"], case_insensitive=case_insensitive,
+                            fold_quotes=ignore_quotes, fold_numbers=ignore_numbers)
+                 for w in words_data2]
     return a_compare, b_compare
 
 
@@ -381,10 +382,10 @@ def _apply_opcodes(words_data1, words_data2, opcodes):
         elif tag == 'replace':
             for k in range(i2 - i1):
                 words_data1[idx1_current + k]["unique_id"] = None
-                words_data1[idx1_current + k]["highlight_color"] = "red"
+                words_data1[idx1_current + k]["highlight_color"] = "orange"
             for k in range(j2 - j1):
                 words_data2[idx2_current + k]["unique_id"] = None
-                words_data2[idx2_current + k]["highlight_color"] = "green"
+                words_data2[idx2_current + k]["highlight_color"] = "orange"
             idx1_current += (i2 - i1)
             idx2_current += (j2 - j1)
     if idx1_current != len(words_data1) or idx2_current != len(words_data2):
@@ -394,16 +395,20 @@ def _apply_opcodes(words_data1, words_data2, opcodes):
         )
 
 
-def align_words_with_difflib(words_data1, words_data2, case_insensitive=False, ignore_quotes=False):
-    a_compare, b_compare = helper_case_quotes(words_data1, words_data2, case_insensitive, ignore_quotes)
+def align_words_with_difflib(words_data1, words_data2, case_insensitive=False, ignore_quotes=False,
+                             ignore_numbers=False):
+    a_compare, b_compare = helper_case_quotes(words_data1, words_data2, case_insensitive,
+                                              ignore_quotes, ignore_numbers)
     s = difflib.SequenceMatcher(None, a_compare, b_compare, autojunk=False)
     opcodes = [(tag, i1, i2, j1, j2, False) for tag, i1, i2, j1, j2 in s.get_opcodes()]
     _apply_opcodes(words_data1, words_data2, opcodes)
     return opcodes
 
 
-def align_words_with_git_diff(words_data1, words_data2, case_insensitive=False, ignore_quotes=False):
-    a_compare, b_compare = helper_case_quotes(words_data1, words_data2, case_insensitive, ignore_quotes)
+def align_words_with_git_diff(words_data1, words_data2, case_insensitive=False, ignore_quotes=False,
+                              ignore_numbers=False):
+    a_compare, b_compare = helper_case_quotes(words_data1, words_data2, case_insensitive,
+                                              ignore_quotes, ignore_numbers)
     s = GitSequenceMatcher(a_compare, b_compare)
     opcodes = s.get_opcodes()
     _apply_opcodes(words_data1, words_data2, opcodes)
@@ -473,6 +478,7 @@ def apply_annotations_to_pdf_pages(pdf_document, words_data):
         "red": (1.0, 0.0, 0.0),
         "green": (0.0, 1.0, 0.0),
         "blue": (0.0, 0.5, 1.0),
+        "orange": (1.0, 0.6, 0.0),
     }
     for page_num in range(pdf_document.page_count):
         page = pdf_document.load_page(page_num)
@@ -504,20 +510,25 @@ def apply_annotations_to_pdf_pages(pdf_document, words_data):
 
 
 def align_words(words_data1, words_data2, case_insensitive=False, ignore_quotes=False,
-                use_git=True):
+                ignore_numbers=False, use_git=True):
     """
     Aligns the two word sequences, preferring git (move detection) and
     falling back to difflib on any git failure.
-    Returns (opcodes, engine_used).
+    Returns (opcodes, engine_used, engine_error) where engine_error is the
+    git failure text when the difflib fallback had to be used.
     """
+    engine_error = None
     if use_git:
         try:
-            return align_words_with_git_diff(words_data1, words_data2, case_insensitive, ignore_quotes), "git"
-        except GitDiffError:
+            return (align_words_with_git_diff(words_data1, words_data2, case_insensitive,
+                                              ignore_quotes, ignore_numbers), "git", None)
+        except GitDiffError as e:
+            engine_error = str(e)
             for w in words_data1 + words_data2:
                 w["unique_id"] = None
                 w["highlight_color"] = None
-    return align_words_with_difflib(words_data1, words_data2, case_insensitive, ignore_quotes), "difflib"
+    return (align_words_with_difflib(words_data1, words_data2, case_insensitive,
+                                     ignore_quotes, ignore_numbers), "difflib", engine_error)
 
 
 if __name__ == "__main__":
@@ -534,7 +545,7 @@ if __name__ == "__main__":
     wb = extract_words_with_styles(doc_b)
     print(f"extracted {len(wa)} + {len(wb)} words in {time.time()-t0:.1f}s")
     t0 = time.time()
-    opcodes, engine = align_words(wa, wb, use_git=git_self_test())
+    opcodes, engine, _ = align_words(wa, wb, use_git=git_self_test())
     changed = sum(1 for w in wa + wb if w["highlight_color"])
     print(f"aligned via {engine} in {time.time()-t0:.1f}s: "
           f"{len(opcodes)} opcodes, {changed} highlighted words")

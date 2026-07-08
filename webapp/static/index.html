@@ -17,8 +17,9 @@
 <section id="upload-screen">
   <header class="upload-header">
     <h1>PDF Diff Viewer</h1>
-    <p>Compare two PDFs word by word — deletions in <span class="tag tag-red">red</span>,
-       additions in <span class="tag tag-green">green</span>, moved text in <span class="tag tag-blue">blue</span>.</p>
+    <p>Compare two PDFs word by word — deleted text in <span class="tag tag-red">red</span>,
+       added text in <span class="tag tag-green">green</span>, edited text in <span class="tag tag-orange">orange</span>,
+       moved text in <span class="tag tag-blue">blue</span>.</p>
   </header>
 
   <div class="dropzones">
@@ -81,6 +82,12 @@
       <span id="search-count"></span>
     </div>
     <div class="tb-spacer"></div>
+    <div class="tb-group" id="legend" title="What the highlight colors mean">
+      <span class="lg-item"><span class="lg-dot lg-green"></span>Added</span>
+      <span class="lg-item"><span class="lg-dot lg-red"></span>Deleted</span>
+      <span class="lg-item"><span class="lg-dot lg-orange"></span>Edited</span>
+      <span class="lg-item"><span class="lg-dot lg-blue"></span>Moved</span>
+    </div>
     <div class="tb-group">
       <a id="dl-x" href="#" download>&#8595; Download Excel</a>
     </div>
@@ -95,7 +102,7 @@
         <button class="chip active" data-filter="all">All</button>
         <button class="chip chip-green" data-filter="added">Added</button>
         <button class="chip chip-red" data-filter="deleted">Deleted</button>
-        <button class="chip chip-orange" data-filter="modified">Modified</button>
+        <button class="chip chip-orange" data-filter="modified">Edited</button>
         <button class="chip chip-blue" data-filter="moved">Moved</button>
       </div>
       <div id="dash-list"></div>

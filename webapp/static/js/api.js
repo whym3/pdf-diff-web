@@ -31,8 +31,9 @@ export function pollJob(jobId, onStatus) {
       } catch (e) { reject(e); return; }
       if (onStatus) onStatus(st);
       if (st.status === 'done') resolve(st);
-      else if (st.status === 'error') reject(new Error(st.error || 'comparison failed'));
-      else setTimeout(tick, 1500);
+      else if (st.status === 'error') {
+        reject(new Error(st.user_message || st.error || 'The comparison failed. Please try again.'));
+      } else setTimeout(tick, 1500);
     };
     tick();
   });

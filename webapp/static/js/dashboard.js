@@ -1,6 +1,8 @@
 /** Change dashboard: summary, filter chips, clickable list, prev/next. */
 
 export class Dashboard {
+  static TYPE_LABELS = { added: 'added', deleted: 'deleted', modified: 'edited', moved: 'moved' };
+
   constructor(changes, counts, onSelect) {
     this.changes = changes;
     this.onSelect = onSelect;         // (changeId) => void
@@ -10,10 +12,22 @@ export class Dashboard {
     this.posEl = document.getElementById('change-pos');
 
     const total = changes.length;
-    document.getElementById('dash-summary').innerHTML =
-      `<strong>${total}</strong> change${total === 1 ? '' : 's'} — ` +
-      `${counts.added} added, ${counts.deleted} deleted, ` +
-      `${counts.modified} modified, ${counts.moved} moved`;
+    const summaryEl = document.getElementById('dash-summary');
+    if (total === 0) {
+      summaryEl.innerHTML =
+        '<span class="all-same">✓ No text differences found</span>';
+    } else {
+      const parts = [];
+      if (counts.added) parts.push(`${counts.added} added`);
+      if (counts.deleted) parts.push(`${counts.deleted} deleted`);
+      if (counts.modified) parts.push(`${counts.modified} edited`);
+      if (counts.moved) parts.push(`${counts.moved} moved`);
+      const words = counts.words_changed
+        ? `<br><span class="summary-words">about ${counts.words_changed} word${counts.words_changed === 1 ? '' : 's'} affected</span>` : '';
+      summaryEl.innerHTML =
+        `<strong>${total}</strong> difference${total === 1 ? '' : 's'} found — ` +
+        parts.join(', ') + words;
+    }
 
     for (const chip of document.querySelectorAll('#dash-filters .chip')) {
       chip.addEventListener('click', () => {
@@ -46,17 +60,55 @@ export class Dashboard {
     return `${fmt(change.a)} &rarr; ${fmt(change.b)}`;
   }
 
+  static #runsInto(el, runs, changedClass) {
+    for (const [text, changed] of runs) {
+      if (changed) {
+        const span = document.createElement('span');
+        span.className = changedClass;
+        span.textContent = text;
+        el.append(span);
+      } else {
+        el.append(document.createTextNode(text));
+      }
+    }
+  }
+
   render() {
     const frag = document.createDocumentFragment();
+    if (!this.filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'dash-empty';
+      empty.textContent = this.changes.length
+        ? 'No changes of this type.'
+        : 'Both documents contain the same text.';
+      frag.append(empty);
+    }
     for (const change of this.filtered) {
       const item = document.createElement('div');
       item.className = 'dash-item' + (change.id === this.activeId ? ' active' : '');
       item.dataset.changeId = change.id;
+      const label = change.edited ? 'moved & edited' : Dashboard.TYPE_LABELS[change.type] || change.type;
       item.innerHTML =
-        `<div class="di-head"><span class="badge badge-${change.type}">${change.type}</span>` +
-        `<span class="di-pages">${Dashboard.pagesLabel(change)}</span></div>` +
-        `<div class="di-snippet"></div>`;
-      item.querySelector('.di-snippet').textContent = change.snippet;
+        `<div class="di-head"><span class="badge badge-${change.type}">${label}</span>` +
+        `<span class="di-pages">${Dashboard.pagesLabel(change)}</span></div>`;
+      if (change.inline) {
+        // old→new preview with the exact changed parts marked
+        const diffEl = document.createElement('div');
+        diffEl.className = 'di-diff';
+        const oldEl = document.createElement('div');
+        oldEl.className = 'di-old';
+        Dashboard.#runsInto(oldEl, change.inline.a, 'chg');
+        const newEl = document.createElement('div');
+        newEl.className = 'di-new';
+        Dashboard.#runsInto(newEl, change.inline.b, 'chg');
+        diffEl.append(oldEl, newEl);
+        item.append(diffEl);
+      } else {
+        const snippet = document.createElement('div');
+        snippet.className = 'di-snippet';
+        snippet.textContent = change.snippet;
+        item.append(snippet);
+      }
       item.addEventListener('click', () => this.select(change.id));
       frag.append(item);
     }

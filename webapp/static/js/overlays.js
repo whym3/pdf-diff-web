@@ -4,13 +4,13 @@
  * and kept (cheap DOM; they carry the click targets).
  */
 
-const COLOR_CLASS = { red: 'hl-red', green: 'hl-green', blue: 'hl-blue' };
+const COLOR_CLASS = { red: 'hl-red', green: 'hl-green', blue: 'hl-blue', orange: 'hl-orange' };
 
 function rectColor(change, side) {
   if (change.type === 'moved') return 'blue';
   if (change.type === 'added') return 'green';
   if (change.type === 'deleted') return 'red';
-  return side === 'a' ? 'red' : 'green'; // modified
+  return 'orange'; // modified — same color on both sides, matching the list
 }
 
 export class OverlayManager {
