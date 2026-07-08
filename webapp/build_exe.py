@@ -13,21 +13,48 @@ back to difflib and shows moves as delete+add):
 
   - macOS / Linux:  pass --bundle-system-git to copy the git binary from
     PATH into the bundle.
-  - Windows:  download "MinGit" from https://github.com/git-for-windows/git/releases
-    (MinGit-*-64-bit.zip) and extract it into  vendor/git/  so that
-    vendor/git/cmd/git.exe exists, then run this script.
+  - Windows:  MinGit (a minimal portable git) is downloaded automatically
+    into vendor/git/ on first build. To skip that, pass --no-git-download;
+    to do it offline, extract MinGit-*-64-bit.zip yourself so that
+    vendor/git/cmd/git.exe exists.
 
 Anything in vendor/git/ is included automatically.
 """
 
 import argparse
+import io
+import json
 import os
 import shutil
 import subprocess
 import sys
+import urllib.request
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENDOR_GIT = os.path.join(HERE, "vendor", "git")
+MINGIT_RELEASES_API = "https://api.github.com/repos/git-for-windows/git/releases/latest"
+
+
+def download_mingit():
+    """Downloads the latest MinGit (64-bit) and extracts it to vendor/git."""
+    print("downloading MinGit (portable git for Windows) ...")
+    with urllib.request.urlopen(MINGIT_RELEASES_API, timeout=30) as r:
+        release = json.load(r)
+    asset = next(a for a in release["assets"]
+                 if a["name"].startswith("MinGit-")
+                 and a["name"].endswith("-64-bit.zip")
+                 and "busybox" not in a["name"])
+    print(f"  {asset['name']} ({asset['size'] // (1024*1024)} MB)")
+    with urllib.request.urlopen(asset["browser_download_url"], timeout=300) as r:
+        data = r.read()
+    os.makedirs(VENDOR_GIT, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        z.extractall(VENDOR_GIT)
+    if not os.path.isfile(os.path.join(VENDOR_GIT, "cmd", "git.exe")):
+        print("MinGit extraction did not produce cmd/git.exe — aborting.")
+        sys.exit(1)
+    print(f"  extracted to {VENDOR_GIT}")
 
 
 def bundle_system_git():
@@ -60,10 +87,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle-system-git", action="store_true",
                         help="copy the git binary from PATH into the bundle (macOS/Linux)")
+    parser.add_argument("--download-mingit", action="store_true",
+                        help="force-download MinGit into vendor/git")
+    parser.add_argument("--no-git-download", action="store_true",
+                        help="on Windows, skip the automatic MinGit download")
     args = parser.parse_args()
 
     if args.bundle_system_git:
         bundle_system_git()
+    if args.download_mingit or (
+            os.name == "nt" and not os.path.isdir(VENDOR_GIT) and not args.no_git_download):
+        download_mingit()
 
     sep = ";" if os.name == "nt" else ":"
     cmd = [

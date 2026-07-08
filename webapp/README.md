@@ -55,9 +55,7 @@ pip install -r requirements.txt pyinstaller
 # macOS / Linux (bundles the system git binary):
 python build_exe.py --bundle-system-git
 
-# Windows: first download MinGit (MinGit-*-64-bit.zip) from
-#   https://github.com/git-for-windows/git/releases
-# and extract it to vendor/git  (so vendor\git\cmd\git.exe exists), then:
+# Windows — MinGit (portable git) is downloaded automatically on first build:
 python build_exe.py
 ```
 
