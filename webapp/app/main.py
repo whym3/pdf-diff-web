@@ -160,9 +160,9 @@ async def job_search(job_id: str, q: str):
         raise HTTPException(422, "query too short")
     if not os.path.exists(os.path.join(jdir, "result", "words_a.json")):
         raise HTTPException(409, "comparison not finished")
-    hits_a, trunc_a = await asyncio.to_thread(search.search_side, jdir, "a", q)
-    hits_b, trunc_b = await asyncio.to_thread(search.search_side, jdir, "b", q)
-    return {"a": hits_a, "b": hits_b, "truncated": trunc_a or trunc_b}
+    hits_a = await asyncio.to_thread(search.search_side, jdir, "a", q)
+    hits_b = await asyncio.to_thread(search.search_side, jdir, "b", q)
+    return {"a": hits_a, "b": hits_b}
 
 
 @app.get("/api/jobs/{job_id}/export.xlsx")

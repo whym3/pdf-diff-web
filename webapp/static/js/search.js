@@ -74,7 +74,6 @@ export class SearchManager {
       for (const page of this.panes[side].visible) this.ensurePage(side, page);
     }
     this.current = -1;
-    this.suffix = res.truncated ? '+' : '';
     this.countA = res.a.length;
     this.countB = res.b.length;
     if (this.hits.length) this.step(1);
@@ -126,8 +125,8 @@ export class SearchManager {
     const hit = this.hits[this.current];
     this.panes[hit.side].scrollToPoint(hit.page, hit.y);
     this.countEl.textContent =
-      `${this.current + 1} / ${this.hits.length}${this.suffix}` +
-      ` · ${this.countA}${this.suffix} original · ${this.countB}${this.suffix} modified`;
+      `${this.current + 1} / ${this.hits.length}` +
+      ` · ${this.countA} original · ${this.countB} modified`;
     this.#markCurrent();
     // page overlays may only exist after the scroll triggers the observer
     setTimeout(() => this.#markCurrent(), 350);

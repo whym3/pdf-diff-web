@@ -2,8 +2,9 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+.buildvenv/
 .DS_Store
 webapp/data/
+webapp/git/
 dist/
 build/
-*.spec

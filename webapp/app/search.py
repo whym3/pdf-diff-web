@@ -17,7 +17,6 @@ from collections import OrderedDict
 from .diff_engine import merge_line_rects
 
 CACHE_MAX_ENTRIES = 4
-MAX_HITS_PER_SIDE = 500
 
 _cache = OrderedDict()   # (jdir, side) -> (rows, joined, offsets)
 _lock = threading.Lock()
@@ -71,27 +70,23 @@ def _hit_payload(rows, w1, w2):
     return {"page": words[0]["page_num"], "y": round(words[0]["y0"], 2), "rects": rects}
 
 
-def search_side(jdir, side, query, limit=MAX_HITS_PER_SIDE):
-    """Returns (hits, truncated). Hits are in document order."""
+def search_side(jdir, side, query):
+    """Returns all hits in document order."""
     rows, joined, offsets = _load(jdir, side)
     q = " ".join(query.lower().split())
     if not q:
-        return [], False
+        return []
     hits = []
-    truncated = False
     start = 0
     while True:
         i = joined.find(q, start)
         if i < 0:
             break
-        if len(hits) >= limit:
-            truncated = True
-            break
         w1 = bisect.bisect_right(offsets, i) - 1
         w2 = bisect.bisect_right(offsets, i + len(q) - 1) - 1
         hits.append(_hit_payload(rows, w1, w2))
         start = i + len(q)
-    return hits, truncated
+    return hits
 
 
 def invalidate(jdir):

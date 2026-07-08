@@ -51,6 +51,36 @@ uvicorn app.main:app --reload
 `git` must be on PATH for move detection; otherwise the app falls back to
 difflib automatically.
 
+## Building the standalone Windows exe
+
+The app can be shipped as a single `PDFDiffViewer.exe` (no Docker, no Python,
+no Git required on the target machine — a portable Git is bundled inside).
+
+One-time setup, from `webapp/`:
+
+1. Create a build venv and install the app plus PyInstaller:
+
+   ```powershell
+   python -m venv .buildvenv
+   .buildvenv\Scripts\pip install -r requirements.txt pyinstaller
+   ```
+
+2. Provide the portable Git to bundle: download [MinGit](https://github.com/git-for-windows/git/releases)
+   (or PortableGit) and extract it to `webapp/git`, so that `webapp/git/cmd/git.exe` exists.
+
+Then build:
+
+```powershell
+.buildvenv\Scripts\python -m PyInstaller pdfdiffviewer.spec --noconfirm
+```
+
+The result is `dist/PDFDiffViewer.exe`. Double-clicking it starts the server
+on port 8987 (falling back to a free port) and opens the browser; closing the
+console window stops it. Job data is kept under `%LOCALAPPDATA%\PDFDiffViewer\data`.
+
+Environment overrides: `PDFDIFF_PORT` (fixed port), `PDFDIFF_NO_BROWSER=1`
+(don't open the browser).
+
 ### Engine smoke test
 
 ```bash

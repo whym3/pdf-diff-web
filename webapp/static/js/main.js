@@ -43,8 +43,6 @@ async function startViewer(jobId) {
   const banner = document.getElementById('warning-banner');
   if (warning) { banner.textContent = warning; banner.hidden = false; }
 
-  document.getElementById('dl-a').href = `/api/jobs/${jobId}/download/a`;
-  document.getElementById('dl-b').href = `/api/jobs/${jobId}/download/b`;
   document.getElementById('dl-x').href = `/api/jobs/${jobId}/export.xlsx`;
 
   // --- panes -------------------------------------------------------------
