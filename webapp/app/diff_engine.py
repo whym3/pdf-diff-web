@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from collections import defaultdict
@@ -22,6 +23,28 @@ import fitz
 
 LINE_TOLERANCE_Y = 3
 GIT_TIMEOUT_S = 600
+
+
+def _resolve_git_exe():
+    """
+    Git binary lookup order: PDFDIFF_GIT env var, a git bundled into a
+    PyInstaller executable (vendor/git at build time -> git/ in the bundle),
+    then PATH.
+    """
+    env_git = os.environ.get("PDFDIFF_GIT")
+    if env_git and os.path.isfile(env_git):
+        return env_git
+    bundle_base = getattr(sys, "_MEIPASS", None)
+    if bundle_base:
+        for rel in ("git/bin/git", "git/git",
+                    "git/cmd/git.exe", "git/bin/git.exe", "git/mingw64/bin/git.exe"):
+            cand = os.path.join(bundle_base, rel)
+            if os.path.isfile(cand):
+                return cand
+    return shutil.which("git") or "git"
+
+
+GIT_EXE = _resolve_git_exe()
 
 
 class GitDiffError(Exception):
@@ -139,7 +162,7 @@ class GitSequenceMatcher:
         path_a, path_b = self._create_temp_files()
         try:
             command = [
-                'git',
+                GIT_EXE,
                 '--no-pager',
                 'diff',
                 '--no-index',
@@ -416,7 +439,7 @@ def git_self_test():
     sane opcodes. Returns True if the git path is usable.
     """
     try:
-        subprocess.run(['git', '--version'], check=True,
+        subprocess.run([GIT_EXE, '--version'], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     except Exception:
         return False

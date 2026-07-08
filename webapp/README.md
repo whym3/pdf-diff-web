@@ -40,6 +40,37 @@ Job data lives in a tmpfs (`/data`) and disappears when the container stops.
 For low-RAM hosts switch the compose file to the named-volume variant
 (commented inline).
 
+## Standalone executable (no Docker)
+
+You can build a single-file executable that people run by double-clicking —
+Python, the web server, PyMuPDF, the frontend, and even git are bundled.
+It starts a local server and opens the browser automatically.
+
+Executables are per-OS: build on macOS for macOS, on Windows for Windows.
+
+```bash
+cd webapp
+pip install -r requirements.txt pyinstaller
+
+# macOS / Linux (bundles the system git binary):
+python build_exe.py --bundle-system-git
+
+# Windows: first download MinGit (MinGit-*-64-bit.zip) from
+#   https://github.com/git-for-windows/git/releases
+# and extract it to vendor/git  (so vendor\git\cmd\git.exe exists), then:
+python build_exe.py
+```
+
+Result: `dist/pdf-diff-viewer` (`dist\pdf-diff-viewer.exe` on Windows),
+~50 MB. Job data is stored in `~/.pdf-diff-viewer/data` and cleaned up
+after the usual TTL.
+
+Notes:
+- Without a bundled/vendored git, the executable uses git from PATH, or
+  falls back to difflib (moves shown as delete + add).
+- macOS Gatekeeper blocks unsigned downloads: right-click → Open the first
+  time, or `xattr -d com.apple.quarantine pdf-diff-viewer`.
+
 ## Development without Docker
 
 ```bash

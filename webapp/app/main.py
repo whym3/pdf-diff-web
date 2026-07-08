@@ -13,7 +13,9 @@ from fastapi.staticfiles import StaticFiles
 from . import config, export, jobs, render, search
 from .diff_engine import git_self_test
 
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "static")
+# normpath collapses ".." lexically — required inside PyInstaller bundles
+# where the app/ package dir exists only in the archive, not on disk
+STATIC_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "static"))
 UPLOAD_CHUNK = 1024 * 1024
 
 

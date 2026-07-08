@@ -1,6 +1,12 @@
 .venv/
 data/
 tests/
+vendor/
+dist/
+build/
 __pycache__/
 *.pyc
+*.spec
+run_local.py
+build_exe.py
 README.md

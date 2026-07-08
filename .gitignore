@@ -7,3 +7,4 @@ webapp/data/
 dist/
 build/
 *.spec
+webapp/vendor/
