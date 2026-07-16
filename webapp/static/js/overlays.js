@@ -4,44 +4,65 @@
  * and kept (cheap DOM; they carry the click targets).
  */
 
-const COLOR_CLASS = { red: 'hl-red', green: 'hl-green', blue: 'hl-blue', orange: 'hl-orange' };
+const COLOR_CLASS = { red: 'hl-red', green: 'hl-green', blue: 'hl-blue', orange: 'hl-orange', purple: 'hl-purple' };
 
 function rectColor(change, side) {
   if (change.type === 'moved') return 'blue';
   if (change.type === 'added') return 'green';
   if (change.type === 'deleted') return 'red';
+  if (change.type === 'formatting') return 'purple';
   return 'orange'; // modified — same color on both sides, matching the list
 }
 
 export class OverlayManager {
-  constructor(changes, panes, manifest, onHighlightClick, emph) {
-    this.changes = changes;
-    this.changeById = new Map(changes.map((c) => [c.id, c]));
+  constructor(changes, panes, manifest, onHighlightClick, emph, highlightVisibility) {
+    this.changes = [];
+    this.changeById = new Map();
     this.panes = panes;                  // {a: PdfPane, b: PdfPane}
     this.manifest = manifest;
     this.onHighlightClick = onHighlightClick;
+    this.highlightVisibility = highlightVisibility;
     this.beforeScroll = null;   // hook: called before programmatic navigation
     this.byPage = { a: new Map(), b: new Map() };  // page -> [{rect, changeId, color}]
     this.emphByPage = { a: new Map(), b: new Map() };  // page -> [rect]
     this.builtPages = { a: new Set(), b: new Set() };
 
-    for (const change of changes) {
-      for (const side of ['a', 'b']) {
-        const payload = change[side];
-        if (!payload) continue;
-        const color = rectColor(change, side);
-        for (const rect of payload.rects) {
-          if (!this.byPage[side].has(rect.page)) this.byPage[side].set(rect.page, []);
-          this.byPage[side].get(rect.page).push({ rect, changeId: change.id, color });
-        }
-      }
-    }
+    this.#indexChanges(changes);
     // char-level emphasis: the exact characters that differ inside edited words
     for (const side of ['a', 'b']) {
       for (const rect of (emph && emph[side]) || []) {
         if (!this.emphByPage[side].has(rect.page)) this.emphByPage[side].set(rect.page, []);
         this.emphByPage[side].get(rect.page).push(rect);
       }
+    }
+    this.highlightVisibility?.subscribe(() => this.#applyVisibility());
+  }
+
+  #indexChanges(changes) {
+    this.changes = changes;
+    this.changeById = new Map(changes.map((change) => [change.id, change]));
+    this.byPage = { a: new Map(), b: new Map() };
+    for (const change of changes) {
+      for (const side of ['a', 'b']) {
+        const payload = change[side];
+        if (!payload) continue;
+        const color = rectColor(change, side);
+        for (const rect of payload.rects || []) {
+          if (!this.byPage[side].has(rect.page)) this.byPage[side].set(rect.page, []);
+          this.byPage[side].get(rect.page).push({ rect, changeId: change.id, color,
+            type: change.type, customColor: change.color });
+        }
+      }
+    }
+  }
+
+  setChanges(changes, { preserveEmphasis = false } = {}) {
+    this.#indexChanges(changes);
+    if (!preserveEmphasis) this.emphByPage = { a: new Map(), b: new Map() };
+    this.builtPages = { a: new Set(), b: new Set() };
+    for (const side of ['a', 'b']) {
+      this.panes[side].container.querySelectorAll('.hl,.hl-emph').forEach((element) => element.remove());
+      for (const page of this.panes[side].visible) this.ensurePage(side, page);
     }
   }
 
@@ -54,10 +75,16 @@ export class OverlayManager {
     const layer = this.panes[side].overlayLayer(page);
     const dims = this.manifest[side].pages[page];
     const frag = document.createDocumentFragment();
-    for (const { rect, changeId, color } of entries || []) {
+    for (const { rect, changeId, color, type, customColor } of entries || []) {
       const div = document.createElement('div');
       div.className = `hl ${COLOR_CLASS[color]}`;
       div.dataset.changeId = changeId;
+      div.dataset.changeType = type;
+      if (customColor) {
+        div.style.backgroundColor = `${customColor}42`;
+        div.style.borderColor = `${customColor}88`;
+      }
+      div.hidden = this.highlightVisibility ? !this.highlightVisibility.isVisible(type) : false;
       div.style.left = `${(rect.x0 / dims.w) * 100}%`;
       div.style.top = `${(rect.y0 / dims.h) * 100}%`;
       div.style.width = `${((rect.x1 - rect.x0) / dims.w) * 100}%`;
@@ -72,6 +99,7 @@ export class OverlayManager {
     for (const rect of emphs || []) {
       const div = document.createElement('div');
       div.className = 'hl-emph';
+      div.hidden = this.highlightVisibility ? !this.highlightVisibility.isVisible('modified') : false;
       div.style.left = `${(rect.x0 / dims.w) * 100}%`;
       div.style.top = `${(rect.y0 / dims.h) * 100}%`;
       div.style.width = `${((rect.x1 - rect.x0) / dims.w) * 100}%`;
@@ -79,6 +107,18 @@ export class OverlayManager {
       frag.append(div);
     }
     layer.append(frag);
+  }
+
+  #applyVisibility() {
+    for (const side of ['a', 'b']) {
+      const pane = this.panes[side].container;
+      for (const element of pane.querySelectorAll('.hl[data-change-type]')) {
+        element.hidden = !this.highlightVisibility.isVisible(element.dataset.changeType);
+      }
+      for (const element of pane.querySelectorAll('.hl-emph')) {
+        element.hidden = !this.highlightVisibility.isVisible('modified');
+      }
+    }
   }
 
   /**

@@ -19,6 +19,9 @@ import fitz
 import gen_test_pdfs as gen
 from app import diff_engine
 from app import structured_diff
+from app.analysis import (add_standard_metadata, apply_exclusions, attach_formatting_deltas,
+                          build_formatting_changes, counts_for,
+                          detect_document_elements)
 from app.change_blocks import build_change_blocks
 from app.diff_engine import (
     align_words,
@@ -55,7 +58,14 @@ def run_pipeline(path_a, path_b, options=None, use_git=None):
 
     suppressed = {"a": 0, "b": 0}
     cmp_words = dict(words)
-    if options.get("ignore_furniture"):
+    granular_exclusions = any(key in options for key in (
+        "ignore_headers", "ignore_footers", "ignore_page_numbers", "ignore_toc", "exclusions"))
+    if granular_exclusions:
+        for side in ("a", "b"):
+            elements = detect_document_elements(words[side], docs[side])
+            cmp_words[side], suppressed[side] = apply_exclusions(
+                words[side], elements, options, side)
+    elif options.get("ignore_furniture"):
         for side in ("a", "b"):
             heights = [p.rect.height for p in docs[side]]
             furn = detect_repeating_lines(words[side], docs[side].page_count, heights)
@@ -71,6 +81,13 @@ def run_pipeline(path_a, path_b, options=None, use_git=None):
         use_git=GIT_OK if use_git is None else use_git,
         semantic_matching=bool(options.get("semantic_matching", True)))
     changes, counts = build_change_blocks(cmp_words["a"], cmp_words["b"], opcodes, options)
+    add_standard_metadata(changes)
+    if options.get("compare_formatting"):
+        attach_formatting_deltas(changes, cmp_words["a"], cmp_words["b"])
+        changes.extend(build_formatting_changes(cmp_words["a"], cmp_words["b"], changes))
+        for number, change in enumerate(changes):
+            change["id"] = f"chg-{number}"
+        counts = counts_for(changes, counts.get("words_changed", 0))
     emph = {side: compute_emph_rects(docs[side], cmp_words[side]) for side in ("a", "b")}
     for side in ("a", "b"):
         docs[side].close()
@@ -207,15 +224,37 @@ def test_emph_rects(fx):
           all(r["x1"] > r["x0"] and r["y1"] > r["y0"] for r in rects))
 
 
+def test_manual_exclusions(fx):
+    doc = fitz.open(fx("numbers_a.pdf"))
+    words = extract_words_with_styles(doc)
+    elements = detect_document_elements(words, doc)
+    first = words[0]
+    region = {"page": first["page_num"], "x0": first["x0"] - 1, "y0": first["y0"] - 1,
+              "x1": first["x1"] + 1, "y1": first["y1"] + 1}
+    kept, suppressed = apply_exclusions(words, elements,
+        {"ignore_headers": False, "ignore_footers": False, "ignore_page_numbers": False,
+         "exclusions": {"a": {"pages": [], "regions": [region]}}}, "a")
+    check("drag-selected exclusion removes only words inside its geometry",
+          suppressed >= 1 and first not in kept and len(kept) < len(words),
+          f"kept={len(kept)} suppressed={suppressed}")
+    kept_page, _ = apply_exclusions(words, elements,
+        {"ignore_headers": False, "ignore_footers": False, "ignore_page_numbers": False,
+         "exclusions": {"a": {"pages": [0], "regions": []}}}, "a")
+    check("manual page exclusion removes the selected page", not kept_page)
+    doc.close()
+
+
 def test_html_report(fx):
     res = run_pipeline(fx("numbers_a.pdf"), fx("numbers_b.pdf"))
     payload = {"changes": res["changes"], "counts": res["counts"],
                "engine": res["engine"], "warning": None,
                "suppressed": res["suppressed"]}
     html_text = build_html(payload, {"orig_name": "a.pdf", "mod_name": "b.pdf"})
-    check("report has one row per change",
-          html_text.count("<tr>") - 1 == len(res["changes"]),
-          f"{html_text.count('<tr>') - 1} rows / {len(res['changes'])} changes")
+    check("report contains automatic and reviewed result tables",
+          "Automatic analysis" in html_text and "Reviewed result" in html_text
+          and html_text.count('class="badge') == 2 * len(res["changes"]),
+          "%s result rows / %s changes" %
+          (html_text.count('class="badge'), len(res["changes"])))
     check("report marks old/new inline",
           'class="cut"' in html_text and 'class="add"' in html_text)
 
@@ -290,9 +329,64 @@ def test_semantic_unavailable_fallback(fx):
         structured_diff._SEMANTIC = original
     info = res["engine_error"]
     check("missing semantic runtime falls back without failing comparison",
-          res["engine"] == "structured-v2" and isinstance(info, dict)
+          res["engine"] == "structured-v3" and isinstance(info, dict)
           and not info["semantic_available"] and len(res["changes"]) > 0,
           str(info))
+
+
+def test_formatting_comparison(work_dir):
+    path_a = os.path.join(work_dir, "formatting_a.pdf")
+    path_b = os.path.join(work_dir, "formatting_b.pdf")
+    path_jitter = os.path.join(work_dir, "formatting_jitter.pdf")
+    for path, size, color in ((path_a, 11.0, (0, 0, 0)),
+                              (path_b, 14.0, (0.25, 0.05, 0.55)),
+                              (path_jitter, 11.15, (0, 0, 0))):
+        doc = fitz.open()
+        page = doc.new_page()
+        page.insert_text((72, 100), "Formatting must remain explainable.",
+                         fontsize=size, color=color)
+        doc.save(path)
+        doc.close()
+    changed = run_pipeline(path_a, path_b, options={"compare_formatting": True})
+    formatting = [c for c in changed["changes"] if c["type"] == "formatting"]
+    attributes = {delta["attribute"] for change in formatting
+                  for delta in change.get("formatting_deltas", [])}
+    check("format-only edits are standalone explainable changes",
+          bool(formatting) and {"font_size", "color"}.issubset(attributes),
+          str(attributes))
+    jitter = run_pipeline(path_a, path_jitter, options={"compare_formatting": True})
+    check("minor font-size rendering jitter is ignored",
+          not any(c["type"] == "formatting" for c in jitter["changes"]),
+          str([(c["type"], c.get("formatting_deltas")) for c in jitter["changes"]]))
+
+    content_a = os.path.join(work_dir, "content_format_a.pdf")
+    content_b = os.path.join(work_dir, "content_format_b.pdf")
+    for path, text, size, color in (
+            (content_a, "The approved dose remains five milligrams daily.", 11, (0, 0, 0)),
+            (content_b, "The approved dose becomes ten milligrams daily.", 14, (0.3, 0, 0.5))):
+        doc = fitz.open(); page = doc.new_page()
+        page.insert_text((72, 100), text, fontsize=size, color=color)
+        doc.save(path); doc.close()
+    simultaneous = run_pipeline(content_a, content_b, options={"compare_formatting": True})
+    content_changes = [change for change in simultaneous["changes"] if change["type"] == "modified"]
+    check("content changes retain attached formatting evidence",
+          len(content_changes) == 1 and bool(content_changes[0].get("formatting_deltas"))
+          and not any(change["type"] == "formatting" for change in simultaneous["changes"]),
+          str([(change["type"], change.get("formatting_deltas")) for change in simultaneous["changes"]]))
+
+    underline_a = os.path.join(work_dir, "underline_a.pdf")
+    underline_b = os.path.join(work_dir, "underline_b.pdf")
+    for path, decorated in ((underline_a, False), (underline_b, True)):
+        doc = fitz.open(); page = doc.new_page()
+        page.insert_text((72, 100), "Underlined safety term", fontsize=11)
+        if decorated:
+            page.draw_line((72, 102), (178, 102), color=(0, 0, 0), width=0.8)
+        doc.save(path); doc.close()
+    underline = run_pipeline(underline_a, underline_b, options={"compare_formatting": True})
+    underline_attrs = {delta["attribute"] for change in underline["changes"]
+                       for delta in change.get("formatting_deltas", [])}
+    check("vector-backed underline changes are detected", "underline" in underline_attrs,
+          str(underline_attrs))
 
 
 def test_table_guardrails(fx):
@@ -354,6 +448,7 @@ def main():
     test_dehyphenation(fx)
     test_furniture(fx)
     test_emph_rects(fx)
+    test_manual_exclusions(fx)
     test_html_report(fx)
     test_columns(fx)
     test_moved_and_edited(fx)
@@ -361,6 +456,7 @@ def main():
     test_block_split(fx)
     test_semantic_move(fx)
     test_semantic_unavailable_fallback(fx)
+    test_formatting_comparison(work)
     test_table_guardrails(fx)
     test_ambiguous_duplicate(fx)
     test_monotonic_alignment()

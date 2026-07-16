@@ -1,160 +1,206 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF Diff Viewer</title>
-<script>
-  document.documentElement.dataset.theme =
-    localStorage.getItem('pdfdiff-theme') ||
-    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-</script>
-<link rel="stylesheet" href="/static/css/app.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MedCompare · PDF Review</title>
+  <script>
+    document.documentElement.dataset.theme = localStorage.getItem('pdfdiff-theme') ||
+      (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  </script>
+  <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
-
-<!-- ======================= Upload screen ======================= -->
-<section id="upload-screen">
-  <header class="upload-header">
-    <h1>PDF Diff Viewer</h1>
-    <p>Compare two PDFs word by word — deleted text in <span class="tag tag-red">red</span>,
-       added text in <span class="tag tag-green">green</span>, edited text in <span class="tag tag-orange">orange</span>,
-       moved text in <span class="tag tag-blue">blue</span>.</p>
-  </header>
-
-  <div class="dropzones">
-    <div class="dropzone" id="drop-a" tabindex="0">
-      <input type="file" accept="application/pdf,.pdf" hidden>
-      <div class="dz-icon">&#128196;</div>
-      <div class="dz-title">Drop your <strong>original</strong> PDF here</div>
-      <div class="dz-sub">or click to browse</div>
-      <div class="dz-file" hidden></div>
-    </div>
-    <div class="dz-arrow">&#8594;</div>
-    <div class="dropzone" id="drop-b" tabindex="0">
-      <input type="file" accept="application/pdf,.pdf" hidden>
-      <div class="dz-icon">&#128221;</div>
-      <div class="dz-title">Drop your <strong>modified</strong> PDF here</div>
-      <div class="dz-sub">or click to browse</div>
-      <div class="dz-file" hidden></div>
-    </div>
-  </div>
-
-  <div class="upload-options">
-    <label title="Treat UPPER and lower case as the same text">
-      <input type="checkbox" id="opt-case" checked> Ignore case</label>
-    <label title="Treat curly and straight quotes as the same">
-      <input type="checkbox" id="opt-quotes" checked> Ignore quote style</label>
-    <label title="Treat joined letter pairs (like &#64257; in &#8220;of&#64257;ce&#8221;) as normal letters">
-      <input type="checkbox" id="opt-ligatures" checked> Ignore joined letters (ligatures)</label>
-    <label title="Rejoin words that a line break split in two, like &#8220;compa-&#8221; + &#8220;rison&#8221;">
-      <input type="checkbox" id="opt-hyphen" checked> Join words split across lines</label>
-    <label title="Skip headers, footers and page numbers that repeat on every page">
-      <input type="checkbox" id="opt-furniture" checked> Ignore repeating headers &amp; footers</label>
-    <label title="Use the bundled local model to pair moved passages that were also rewritten">
-      <input type="checkbox" id="opt-semantic" checked> Semantic passage matching</label>
-    <label title="Treat 1,000 and 1000 (or 5 and 5.0) as the same number">
-      <input type="checkbox" id="opt-numbers"> Ignore number formatting</label>
-  </div>
-
-  <button id="btn-compare" disabled>Compare PDFs</button>
-
-  <div id="upload-progress" hidden>
-    <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
-    <div id="progress-label">Uploading…</div>
-  </div>
-  <div id="upload-error" class="error-box" hidden></div>
-</section>
-
-<!-- ======================= Viewer screen ======================= -->
-<section id="viewer-screen" hidden>
-  <header id="toolbar">
-    <button id="dash-collapse" title="Show / hide change list">&#9776;</button>
-    <button id="btn-new" title="Start a new comparison">&#8592; New</button>
-    <button id="btn-settings" title="Change comparison settings and re-compare">&#9881; Settings</button>
-    <div class="tb-group" id="change-nav">
-      <button id="btn-prev" title="Previous change (p)">&#9650;</button>
-      <span id="change-pos">–</span>
-      <button id="btn-next" title="Next change (n)">&#9660;</button>
-    </div>
-    <div class="tb-group">
-      <button id="btn-zoom-out" title="Zoom out">&#8722;</button>
-      <span id="zoom-label">100%</span>
-      <button id="btn-zoom-in" title="Zoom in">+</button>
-      <button id="btn-fit" title="Fit width">Fit</button>
-    </div>
-    <label class="tb-group sync-toggle">
-      <input type="checkbox" id="chk-sync" checked> Sync scroll
-    </label>
-    <div class="tb-spacer"></div>
-    <div class="tb-group" id="search-box">
-      <input type="search" id="search-input" placeholder="Search text&hellip; (Ctrl+F)" autocomplete="off">
-      <button id="search-prev" title="Previous match (Shift+Enter)">&#9650;</button>
-      <button id="search-next" title="Next match (Enter)">&#9660;</button>
-      <span id="search-count"></span>
-    </div>
-    <div class="tb-spacer"></div>
-    <div class="tb-group" id="legend" title="What the highlight colors mean">
-      <span class="lg-item"><span class="lg-dot lg-green"></span>Added</span>
-      <span class="lg-item"><span class="lg-dot lg-red"></span>Deleted</span>
-      <span class="lg-item"><span class="lg-dot lg-orange"></span>Edited</span>
-      <span class="lg-item"><span class="lg-dot lg-blue"></span>Moved</span>
-    </div>
-    <div class="tb-group">
-      <a id="dl-r" href="#" target="_blank" title="Open a printable report of all changes">&#128438; Report</a>
-      <a id="dl-x" href="#" download>&#8595; Excel</a>
-    </div>
-  </header>
-
-  <div id="settings-panel" hidden>
-    <h3>Comparison settings</h3>
-    <label><input type="checkbox" id="set-case"> Ignore case</label>
-    <label><input type="checkbox" id="set-quotes"> Ignore quote style</label>
-    <label><input type="checkbox" id="set-ligatures"> Ignore joined letters (ligatures)</label>
-    <label><input type="checkbox" id="set-hyphen"> Join words split across lines</label>
-    <label><input type="checkbox" id="set-furniture"> Ignore repeating headers &amp; footers</label>
-    <label><input type="checkbox" id="set-semantic"> Semantic passage matching</label>
-    <label><input type="checkbox" id="set-numbers"> Ignore number formatting</label>
-    <div class="sp-actions">
-      <button id="set-apply">Re-compare</button>
-      <button id="set-cancel">Cancel</button>
-    </div>
-    <div id="set-note" class="sp-note" hidden></div>
-  </div>
-
-  <div id="warning-banner" hidden></div>
-
-  <div id="viewer-body">
-    <aside id="dashboard">
-      <div id="dash-summary"></div>
-      <div id="dash-filters">
-        <button class="chip active" data-filter="all">All</button>
-        <button class="chip chip-green" data-filter="added">Added</button>
-        <button class="chip chip-red" data-filter="deleted">Deleted</button>
-        <button class="chip chip-orange" data-filter="modified">Edited</button>
-        <button class="chip chip-blue" data-filter="moved">Moved</button>
+  <section id="upload-screen">
+    <nav class="product-nav" aria-label="Product navigation">
+      <a class="brand" href="/" aria-label="MedCompare home"><span class="brand-mark">M</span><span>MedCompare</span></a>
+      <div class="nav-actions">
+        <span class="privacy-pill">Local processing</span>
+        <button id="btn-saved-upload" class="button ghost">Saved reviews</button>
       </div>
-      <div id="dash-list"></div>
-    </aside>
+    </nav>
+    <main class="upload-shell">
+      <header class="upload-header">
+        <span class="eyebrow">Accuracy-first document review</span>
+        <h1>Compare medical PDFs with confidence</h1>
+        <p>Upload an original and revised document. Your files stay on this computer.</p>
+      </header>
+      <div class="upload-card">
+        <div class="dropzones">
+          <div class="upload-step">
+            <div class="step-label"><span>1</span><div><strong>Original document</strong><small>Current approved version</small></div></div>
+            <div class="dropzone" id="drop-a" tabindex="0" role="button" aria-label="Choose original PDF">
+              <input type="file" accept="application/pdf,.pdf" hidden>
+              <div class="dz-icon" aria-hidden="true">↥</div>
+              <div class="dz-title">Drop PDF here or <strong>browse</strong></div>
+              <div class="dz-sub">Digital PDF · up to the configured upload limit</div>
+              <div class="dz-file" hidden></div>
+            </div>
+          </div>
+          <div class="compare-arrow" aria-hidden="true">→</div>
+          <div class="upload-step">
+            <div class="step-label"><span>2</span><div><strong>Revised document</strong><small>Version to be reviewed</small></div></div>
+            <div class="dropzone" id="drop-b" tabindex="0" role="button" aria-label="Choose revised PDF">
+              <input type="file" accept="application/pdf,.pdf" hidden>
+              <div class="dz-icon" aria-hidden="true">↥</div>
+              <div class="dz-title">Drop PDF here or <strong>browse</strong></div>
+              <div class="dz-sub">Digital PDF · up to the configured upload limit</div>
+              <div class="dz-file" hidden></div>
+            </div>
+          </div>
+        </div>
+        <details class="upload-settings">
+          <summary><span>Comparison settings</span><small>Conservative defaults configured</small></summary>
+          <div class="settings-grid">
+            <fieldset><legend>Text normalization</legend>
+              <label><input type="checkbox" id="opt-case" checked> Ignore letter case</label>
+              <label><input type="checkbox" id="opt-quotes" checked> Ignore quote style</label>
+              <label><input type="checkbox" id="opt-ligatures" checked> Normalize ligatures</label>
+              <label><input type="checkbox" id="opt-hyphen" checked> Join line-break hyphenation</label>
+              <label><input type="checkbox" id="opt-numbers"> Ignore number formatting</label>
+            </fieldset>
+            <fieldset><legend>Document structure</legend>
+              <label><input type="checkbox" id="opt-headers" checked> Ignore repeating headers</label>
+              <label><input type="checkbox" id="opt-footers" checked> Ignore repeating footers</label>
+              <label><input type="checkbox" id="opt-page-numbers" checked> Ignore page numbers</label>
+              <label><input type="checkbox" id="opt-toc"> Ignore detected contents pages</label>
+            </fieldset>
+            <fieldset><legend>Analysis</legend>
+              <label><input type="checkbox" id="opt-formatting" checked> Compare formatting</label>
+              <label><input type="checkbox" id="opt-semantic" checked> Local semantic association</label>
+              <p>Semantic assistance pairs passages only. Exact wording differences always remain visible.</p>
+            </fieldset>
+          </div>
+        </details>
+        <div class="upload-submit">
+          <div><strong>Ready for review</strong><small>Both documents are required to begin.</small></div>
+          <button id="btn-compare" class="button primary large" disabled>Compare documents</button>
+        </div>
+        <div id="upload-progress" class="progress-panel" hidden>
+          <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          <div id="progress-label" aria-live="polite">Uploading…</div>
+          <small>Keep this tab open. Large documents can take several minutes.</small>
+        </div>
+        <div id="upload-error" class="alert error" role="alert" hidden></div>
+      </div>
+      <div class="trust-row"><span>✓ Offline capable</span><span>✓ Review history</span><span>✓ Automatic + reviewed exports</span></div>
+    </main>
+  </section>
 
-    <div class="pane-wrap">
-      <div class="pane-title">Original</div>
-      <div class="pane" id="pane-a"></div>
+  <section id="viewer-screen" hidden>
+    <header id="toolbar" class="app-bar">
+      <div class="bar-primary">
+        <button id="dash-collapse" class="icon-button" title="Show or hide review list" aria-label="Toggle review list">☰</button>
+        <a class="brand compact" href="/"><span class="brand-mark">M</span></a>
+        <div class="session-heading"><strong id="session-title">PDF comparison</strong><span id="save-state">Not saved</span></div>
+        <div class="tb-spacer"></div>
+        <button id="btn-undo" title="Undo review action" disabled>↶ Undo</button>
+        <button id="btn-redo" title="Redo review action" disabled>↷ Redo</button>
+        <button id="btn-save" class="primary-small">Save review</button>
+        <button id="btn-settings" title="Comparison settings">Settings</button>
+        <div class="export-menu">
+          <button id="btn-export">Export ▾</button>
+          <div id="export-popover" class="popover" hidden>
+            <a id="dl-r" href="#" target="_blank">Printable review report</a>
+            <a id="dl-x" href="#" download>Excel workbook</a>
+            <a id="dl-package" href="#" download>Complete review package</a>
+            <a id="dl-auto-a" href="#" download>Automatic original PDF</a>
+            <a id="dl-reviewed-b" href="#" download>Reviewed revised PDF</a>
+          </div>
+        </div>
+        <button id="btn-theme" class="icon-button" title="Toggle theme" aria-label="Toggle theme">◐</button>
+        <button id="btn-help" class="icon-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+        <button id="btn-new">New comparison</button>
+      </div>
+      <div class="bar-secondary">
+        <div class="tb-group" id="change-nav">
+          <button id="btn-prev" title="Previous visible change (P)">↑</button><span id="change-pos">–</span><button id="btn-next" title="Next visible change (N)">↓</button>
+        </div>
+        <div class="tb-group zoom-controls"><button id="btn-zoom-out">−</button><span id="zoom-label">100%</span><button id="btn-zoom-in">+</button><button id="btn-fit">Fit</button></div>
+        <label class="tb-group sync-toggle"><input type="checkbox" id="chk-sync" checked> Sync scroll</label>
+        <div class="tb-spacer"></div>
+        <div class="tb-group" id="search-box"><input type="search" id="search-input" placeholder="Search both documents…" autocomplete="off"><button id="search-prev">↑</button><button id="search-next">↓</button><span id="search-count"></span></div>
+        <div class="tb-group" id="legend" aria-label="Highlight visibility">
+          <button class="lg-item active" data-highlight-type="added" aria-pressed="true"><span class="lg-dot lg-green"></span>Added</button>
+          <button class="lg-item active" data-highlight-type="deleted" aria-pressed="true"><span class="lg-dot lg-red"></span>Deleted</button>
+          <button class="lg-item active" data-highlight-type="modified" aria-pressed="true"><span class="lg-dot lg-orange"></span>Edited</button>
+          <button class="lg-item active" data-highlight-type="moved" aria-pressed="true"><span class="lg-dot lg-blue"></span>Moved</button>
+          <button class="lg-item active" data-highlight-type="formatting" aria-pressed="true"><span class="lg-dot lg-purple"></span>Formatting</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="settings-panel" class="floating-panel" hidden>
+      <div class="panel-heading"><div><strong>Comparison settings</strong><small>Applying settings creates a new analysis revision.</small></div><button id="set-cancel" aria-label="Close">×</button></div>
+      <div class="settings-grid compact-grid">
+        <fieldset><legend>Normalization</legend>
+          <label><input type="checkbox" id="set-case"> Ignore case</label><label><input type="checkbox" id="set-quotes"> Ignore quotes</label><label><input type="checkbox" id="set-ligatures"> Normalize ligatures</label><label><input type="checkbox" id="set-hyphen"> Join hyphenation</label><label><input type="checkbox" id="set-numbers"> Ignore number formatting</label>
+        </fieldset>
+        <fieldset><legend>Exclusions</legend>
+          <label><input type="checkbox" id="set-headers"> Repeating headers</label><label><input type="checkbox" id="set-footers"> Repeating footers</label><label><input type="checkbox" id="set-page-numbers"> Page numbers</label><label><input type="checkbox" id="set-toc"> Detected TOC pages</label>
+          <label class="stacked">Manual page ranges<input id="set-pages" placeholder="A:1-2; B:4"></label>
+          <div class="region-actions"><button id="set-region-a" type="button">Select original region</button><button id="set-region-b" type="button">Select revised region</button><small id="set-region-count">No manual regions</small></div>
+        </fieldset>
+        <fieldset><legend>Analysis</legend><label><input type="checkbox" id="set-formatting"> Compare formatting</label><label><input type="checkbox" id="set-semantic"> Semantic association</label></fieldset>
+      </div>
+      <div id="detected-elements" class="detection-note"></div>
+      <div class="panel-actions"><button id="set-apply" class="button primary">Create new analysis revision</button><span id="set-note" class="error-text" hidden></span></div>
     </div>
-    <div class="pane-wrap">
-      <div class="pane-title">Modified</div>
-      <div class="pane" id="pane-b"></div>
+
+    <div id="warning-banner" class="alert warning" hidden></div>
+    <div id="manual-banner" class="manual-banner" hidden>
+      <div><strong id="manual-mode-title">Manual review mode</strong><span id="manual-instructions">Select a region.</span></div>
+      <div class="manual-progress"><span id="manual-a-state">Original: waiting</span><span id="manual-b-state">Revised: waiting</span></div>
+      <button id="manual-confirm" class="button primary" disabled>Confirm change</button><button id="manual-cancel">Cancel</button>
     </div>
-  </div>
-</section>
 
-<label id="theme-switch" title="Toggle light / dark mode">
-  <span class="ts-icon">&#9728;&#65039;</span>
-  <input type="checkbox" id="chk-theme">
-  <span class="ts-track"><span class="ts-thumb"></span></span>
-  <span class="ts-icon">&#127769;</span>
-</label>
+    <div id="viewer-body">
+      <aside id="dashboard" aria-label="Review changes">
+        <div class="rail-heading"><div><span class="eyebrow">Review queue</span><strong id="rail-title">Detected changes</strong></div><button id="btn-manual" class="button primary-small">+ Manual</button></div>
+        <div id="dash-summary"></div>
+        <div id="dash-filters">
+          <button class="chip active" data-highlight-all aria-pressed="true">All</button>
+          <button class="chip chip-green active" data-highlight-type="added" aria-pressed="true">Added</button>
+          <button class="chip chip-red active" data-highlight-type="deleted" aria-pressed="true">Deleted</button>
+          <button class="chip chip-orange active" data-highlight-type="modified" aria-pressed="true">Edited</button>
+          <button class="chip chip-blue active" data-highlight-type="moved" aria-pressed="true">Moved</button>
+          <button class="chip chip-purple active" data-highlight-type="formatting" aria-pressed="true">Formatting</button>
+        </div>
+        <label class="ignored-toggle"><input type="checkbox" id="show-ignored"> Show ignored results <span id="ignored-count"></span></label>
+        <div id="dash-list"></div>
+      </aside>
 
-<script type="module" src="/static/js/main.js"></script>
+      <main id="document-workspace">
+        <div class="pane-tabs"><button data-pane-tab="a" class="active">Original</button><button data-pane-tab="b">Revised</button></div>
+        <div class="pane-wrap" data-pane-side="a"><div class="pane-title"><span>Original</span><small id="name-a">Original PDF</small></div><div class="pane" id="pane-a"></div></div>
+        <div class="pane-wrap" data-pane-side="b"><div class="pane-title"><span>Revised</span><small id="name-b">Revised PDF</small></div><div class="pane" id="pane-b"></div></div>
+      </main>
+
+      <aside id="inspector" aria-label="Change details">
+        <div id="inspector-empty" class="inspector-empty"><div class="empty-icon">⌖</div><strong>Select a change</strong><p>Review its evidence, confidence, formatting details, notes, and status.</p></div>
+        <div id="inspector-content" hidden>
+          <div class="inspector-heading"><span id="inspector-badge" class="badge"></span><span id="inspector-source" class="status-label"></span></div>
+          <h2 id="inspector-title">Change details</h2>
+          <div class="confidence-card"><div><span>Confidence</span><strong id="inspector-confidence">—</strong></div><div><span>Match method</span><strong id="inspector-method">—</strong></div></div>
+          <section><h3>Before</h3><div id="inspector-before" class="evidence"></div><h3>After</h3><div id="inspector-after" class="evidence"></div></section>
+          <section id="formatting-section" hidden><h3>Formatting differences</h3><div id="formatting-deltas"></div></section>
+          <section><h3>Classification</h3><select id="review-type"><option value="added">Added</option><option value="deleted">Deleted</option><option value="modified">Edited</option><option value="moved">Moved</option><option value="formatting">Formatting</option></select><label class="color-field">Highlight color <input type="color" id="review-color" value="#b06000"></label></section>
+          <section><h3>Review note</h3><textarea id="review-note" rows="3" placeholder="Optional rationale for the audit record"></textarea></section>
+          <div class="inspector-actions"><button id="btn-reclassify" class="button primary">Apply review</button><button id="btn-ignore" class="button danger-ghost">Mark as noise</button><button id="btn-restore" class="button" hidden>Restore</button></div>
+          <button id="btn-reset-review" class="link-button">Restore original automatic analysis</button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <dialog id="manual-dialog"><form method="dialog"><div class="dialog-heading"><h2>Add a manual change</h2><button value="cancel" aria-label="Close">×</button></div><p>Choose a classification, then drag a rectangle on the required document page.</p><label>Classification<select id="manual-type"><option value="added">Added (revised only)</option><option value="deleted">Deleted (original only)</option><option value="modified">Edited (paired)</option><option value="moved">Moved (paired)</option><option value="formatting">Formatting (paired)</option></select></label><label>Audit note<textarea id="manual-note" rows="3" placeholder="Why this was added manually"></textarea></label><div class="dialog-actions"><button value="cancel">Cancel</button><button id="manual-start" value="default" class="button primary">Start selecting</button></div></form></dialog>
+
+  <dialog id="save-dialog"><form method="dialog"><div class="dialog-heading"><h2>Save review</h2><button value="cancel">×</button></div><p>Saved reviews are retained until you delete them.</p><label>Review name<input id="save-title" maxlength="160" placeholder="e.g. IFU Rev K → Rev N"></label><div class="dialog-actions"><button value="cancel">Cancel</button><button id="save-confirm" value="default" class="button primary">Save review</button></div></form></dialog>
+
+  <dialog id="saved-dialog"><div class="dialog-heading"><h2>Saved reviews</h2><button id="saved-close">×</button></div><div id="saved-list" class="saved-list"></div></dialog>
+  <dialog id="help-dialog"><div class="dialog-heading"><h2>Keyboard shortcuts</h2><button id="help-close">×</button></div><dl class="shortcuts"><dt>N / P</dt><dd>Next / previous visible change</dd><dt>Esc</dt><dd>Cancel manual selection</dd><dt>Ctrl/⌘ + F</dt><dd>Search document text</dd></dl></dialog>
+  <div id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

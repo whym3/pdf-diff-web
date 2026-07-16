@@ -239,7 +239,7 @@ def _pair_moved_blocks(blocks, words_a, words_b, norm):
 
 
 def _pair_structured_moves(blocks, words_a, words_b, norm):
-    """Pair structured-v2 move sides by their explicit reciprocal id.
+    """Pair structured-v3 move sides by their explicit reciprocal id.
 
     Unlike git color-moved, this also works when a passage was rewritten so
     heavily that it has few exact equal words left.
@@ -414,7 +414,7 @@ def build_change_blocks(words_a, words_b, opcodes, options=None):
     consumed = _pair_moved_blocks(blocks, words_a, words_b, norm)
     blocks = [b for b in blocks if b["id"] not in consumed]
 
-    # structured-v2 already performs reciprocal, ambiguity-aware moved-edit
+    # structured-v3 already performs reciprocal, ambiguity-aware moved-edit
     # matching. The legacy similarity pass is intentionally disabled there;
     # otherwise it can re-introduce the exact repeated-snippet false moves
     # that the structured engine rejected.

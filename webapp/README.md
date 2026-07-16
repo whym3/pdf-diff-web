@@ -1,32 +1,40 @@
-# PDF Diff Viewer — Web App
+# MedCompare — Medical PDF Review
 
 Browser-based word-level PDF comparison, built on the diff engine of the
 desktop app in the parent directory (GPL — this web app is a derivative work
 and is distributed under the same license, see `../LICENSE`).
 
 - Drop your **original** and **modified** PDFs into the two boxes.
-- Differences are highlighted in the side-by-side view:
-  **red** = deleted, **green** = added, **orange** = edited, **blue** = moved.
+- Differences are highlighted in the side-by-side view: **red** = deleted,
+  **green** = added, **orange** = edited, **blue** = moved, and **purple** =
+  formatting-only. Each type can be hidden independently in both PDFs and
+  the review queue.
 - The left dashboard lists every change with an old→new preview; the exact
   characters that changed inside a word are marked in the list and on the
   page images. Clicking a change (or a highlight in either PDF) scrolls to
   and flashes the corresponding spot in the other PDF.
-- Comparison options: ignore case / quote style / ligatures / number
-  formatting ("1,000" = "1000"), join words split across line ends, and
-  skip repeating headers, footers and page numbers. Options can be changed
-  from the viewer (⚙ Settings) and re-run without re-uploading.
+- Comparison options include text normalization, local semantic association,
+  formatting comparison, separately detected headers, footers, page numbers,
+  optional TOC exclusion, manual page ranges, and drag-selected regions.
+  Re-comparing archives the prior analysis and review revision.
 - Invisible differences (non-breaking spaces, soft hyphens, dash variants)
   are never reported.
 - A paragraph that was moved *and* slightly reworded shows as one
   "moved & edited" entry; clean two-column layouts compare in natural
   reading order.
-- Printable report (toolbar → Report) for sharing results by mail/print.
+- Reviewers can ignore/restore results, reclassify them, choose a highlight
+  color, add notes, and draw one- or two-sided manual changes. Undo/redo and
+  the append-only UTC audit history keep automatic analysis separate from
+  reviewer corrections.
+- Saving a review protects it from TTL cleanup and adds it to Saved Reviews.
+- Exports contain both the immutable automatic analysis and the effective
+  reviewed result: Excel, printable HTML, annotated PDFs, or a complete ZIP.
 - Pages are rendered lazily and evicted as you scroll, so 400–500 page
   documents stay fast and memory-flat in the browser.
 - Text search (Ctrl+F) finds phrases in both PDFs and jumps between matches.
-- The change list can be exported as an Excel file (toolbar → Excel).
-- Light/dark theme toggle (bottom-right), remembered across sessions.
-- Comparison uses the layout-aware `structured-v2` engine. It aligns PDF
+- Light/dark theme, responsive document tabs, keyboard navigation, offline
+  errors, review conflicts, and saved-session management are built in.
+- Comparison uses the layout-aware `structured-v3` engine. It aligns PDF
   blocks with their surrounding context before doing word-level diffs and
   uses a bundled local MiniLM ONNX model only to pair moved-and-edited
   passages. No document text leaves the app. The former Git engine is kept
@@ -39,7 +47,7 @@ cd webapp
 docker compose up --build
 ```
 
-Open http://localhost:8000
+Open <http://localhost:8000>.
 
 ## Configuration (environment variables)
 
@@ -51,9 +59,10 @@ Open http://localhost:8000
 | `FORCE_DIFFLIB` | (unset) | Legacy mode only: disable the Git matcher |
 | `DIFF_ENGINE`   | structured | Use `legacy` only for rollback/testing |
 
-Job data lives in a tmpfs (`/data`) and disappears when the container stops.
-For low-RAM hosts switch the compose file to the named-volume variant
-(commented inline).
+Job and saved-review data lives under `DATA_DIR`. The default Compose setup
+uses tmpfs, so saved reviews survive page close and TTL cleanup but not a
+container restart. Use the named-volume variant commented in
+`docker-compose.yml` for restart persistence.
 
 ## Development without Docker
 
@@ -65,6 +74,32 @@ uvicorn app.main:app --reload
 
 The structured engine does not require Git. With `DIFF_ENGINE=legacy`, Git
 must be on `PATH` or that legacy mode falls back to difflib.
+
+Run the regression suites from the project root after installing the
+development dependencies:
+
+```bash
+python webapp/tests/test_diff_accuracy.py /tmp/pdfdiff-fixtures
+python webapp/tests/test_review.py
+# Start uvicorn, then:
+python webapp/tests/browser_test.py http://127.0.0.1:8000 \
+  original.pdf revised.pdf /tmp/pdfdiff-screenshots
+```
+
+## Review API
+
+Existing job, page, search, and download routes remain compatible. Review
+state uses optimistic `review_revision` checks:
+
+- `GET /api/jobs/{id}/review`
+- `POST /api/jobs/{id}/review/actions`
+- `POST /api/jobs/{id}/review/undo`
+- `POST /api/jobs/{id}/review/redo`
+- `POST /api/jobs/{id}/review/save`
+- `GET /api/sessions`
+- `DELETE /api/sessions/{id}`
+
+`GET /api/jobs/{id}/review-package.zip` produces the combined audit package.
 
 ## Building the standalone Windows exe
 
@@ -109,6 +144,10 @@ python -m app.diff_engine original.pdf modified.pdf
 - Comparison of two ~500-page text PDFs typically takes on the order of a
   minute; the UI shows progress phases while it runs.
 - Scanned/image-only PDFs contain no extractable text; the UI warns when a
-  document appears to have none.
+  document appears to have none. OCR, image comparison, and vector-art
+  comparison are intentionally deferred.
 - Annotated copies of both PDFs (highlights baked in) can be downloaded from
   the toolbar.
+- Underline/strike detection is limited to reliably identifiable vector
+  strokes. Formatting analysis intentionally prefers no result over a noisy
+  result when PDF generators encode typography ambiguously.

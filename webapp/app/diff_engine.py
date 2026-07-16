@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 
 from collections import defaultdict
+from statistics import median
 
 import fitz
 
@@ -24,6 +25,117 @@ from .normalize import norm_token
 
 LINE_TOLERANCE_Y = 3
 GIT_TIMEOUT_S = 600
+
+
+def _font_family(name):
+    """Normalize embedded subset / style suffixes without guessing aliases."""
+    name = re.sub(r"^[A-Z]{6}\+", "", name or "Unknown")
+    name = re.sub(r"(?:[-,](?:Bold|Italic|Oblique|Regular|Roman|Medium|Semibold|Light))+$",
+                  "", name, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", name).strip().lower()
+
+
+def _page_style_spans(page):
+    spans = []
+    try:
+        raw = page.get_text("rawdict")
+    except Exception:
+        return spans
+    for block in raw.get("blocks", []):
+        if block.get("type", 0) != 0:
+            continue
+        for line in block.get("lines", []):
+            for span in line.get("spans", []):
+                bbox = span.get("bbox")
+                if not bbox:
+                    continue
+                flags = int(span.get("flags", 0))
+                spans.append({
+                    "rect": fitz.Rect(bbox),
+                    "font_family": _font_family(span.get("font")),
+                    "font_name": span.get("font") or "Unknown",
+                    "font_size": round(float(span.get("size", 0)), 3),
+                    "font_color": int(span.get("color", 0)),
+                    "alpha": int(span.get("alpha", 255)),
+                    "superscript": bool(flags & 1),
+                    "italic": bool(flags & 2),
+                    "serif": bool(flags & 4),
+                    "monospace": bool(flags & 8),
+                    "bold": bool(flags & 16),
+                    "character_spacing": _span_character_spacing(span),
+                })
+    return spans
+
+
+def _span_character_spacing(span):
+    chars = span.get("chars") or []
+    gaps = []
+    for left, right in zip(chars, chars[1:]):
+        try:
+            gap = float(right["bbox"][0]) - float(left["bbox"][2])
+            if abs(gap) <= 5:
+                gaps.append(gap)
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    return round(median(gaps), 3) if gaps else 0.0
+
+
+def _page_text_decorations(page):
+    """Horizontal drawing strokes that reliably overlap text baselines/middles."""
+    segments = []
+    try:
+        drawings = page.get_drawings()
+    except Exception:
+        return segments
+    for drawing in drawings:
+        for item in drawing.get("items", []):
+            try:
+                if item[0] == "l":
+                    p0, p1 = item[1], item[2]
+                    if abs(p0.y - p1.y) <= 1.0 and abs(p1.x - p0.x) >= 2:
+                        segments.append((min(p0.x, p1.x), max(p0.x, p1.x), (p0.y + p1.y) / 2))
+                elif item[0] == "re":
+                    rect = fitz.Rect(item[1])
+                    if rect.height <= 2.0 and rect.width >= 2:
+                        segments.append((rect.x0, rect.x1, (rect.y0 + rect.y1) / 2))
+            except (IndexError, TypeError, AttributeError):
+                continue
+    return segments
+
+
+def _text_decoration(segments, x0, y0, x1, y1):
+    underline = strike = False
+    height = max(1.0, y1 - y0)
+    for sx0, sx1, sy in segments:
+        overlap = min(x1, sx1) - max(x0, sx0)
+        if overlap < max(2.0, (x1 - x0) * 0.35):
+            continue
+        if abs(sy - y1) <= max(2.2, height * 0.18):
+            underline = True
+        if abs(sy - (y0 + y1) / 2) <= max(1.8, height * 0.15):
+            strike = True
+    return underline, strike
+
+
+def _style_for_rect(spans, rect):
+    center = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+    for span in spans:
+        if center in span["rect"]:
+            return {key: value for key, value in span.items() if key != "rect"}
+    best, best_area = None, 0.0
+    for span in spans:
+        overlap = span["rect"] & rect
+        area = max(0.0, overlap.width) * max(0.0, overlap.height)
+        if area > best_area:
+            best, best_area = span, area
+    if best:
+        return {key: value for key, value in best.items() if key != "rect"}
+    return {
+        "font_family": "unknown", "font_name": "Unknown", "font_size": 0.0,
+        "font_color": 0, "alpha": 255, "superscript": False,
+        "italic": False, "serif": False, "monospace": False, "bold": False,
+        "character_spacing": 0.0,
+    }
 
 
 class GitDiffError(Exception):
@@ -182,6 +294,8 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
 
     for page_num, page in enumerate(pdf_document):
         page.remove_rotation()
+        style_spans = _page_style_spans(page)
+        decorations = _page_text_decorations(page)
         if ignore_ligatures:
             words_data = page.get_text("words", flags=0)
         else:
@@ -197,7 +311,7 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
                 table_boxes = [fitz.Rect(table.bbox) for table in page.find_tables().tables]
         except Exception:
             # Vector-free and unusually complex pages may not support table
-            # discovery. Structured-v2 falls back to conservative line/column
+            # discovery. Structured-v3 falls back to conservative line/column
             # heuristics in that case.
             table_boxes = []
         top_left_in_block = dict()
@@ -249,28 +363,61 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
             # column-aware order: left column before right within a segment
             grouped_lines.sort(key=lambda lg: block_keys[lg['block_no']] + (lg['y_center'],))
 
+        block_spacing = {}
+        for block_no, box in block_boxes.items():
+            prior_bottoms = []
+            width = max(1.0, box[2] - box[0])
+            for other_no, other in block_boxes.items():
+                if other_no == block_no or other[3] > box[1] + 0.5:
+                    continue
+                overlap = min(box[2], other[2]) - max(box[0], other[0])
+                if overlap >= min(width, max(1.0, other[2] - other[0])) * 0.3:
+                    prior_bottoms.append(other[3])
+            block_spacing[block_no] = round(max(0.0, box[1] - max(prior_bottoms)), 3) if prior_bottoms else 0.0
+
         for line_idx, line_group in enumerate(grouped_lines):
             line_group['words'].sort(key=lambda w: w[0])
+            previous_x1 = None
+            line_x0 = min(w[0] for w in line_group['words'])
+            line_x1 = max(w[2] for w in line_group['words'])
+            left_margin = line_x0
+            right_margin = page.rect.width - line_x1
+            if abs(left_margin - right_margin) <= max(4, page.rect.width * 0.015):
+                alignment = "center"
+            elif right_margin <= max(4, page.rect.width * 0.015):
+                alignment = "right"
+            else:
+                alignment = "left"
             for word_info in line_group['words']:
                 x0, y0, x1, y1, word_text, block_no, _, _ = word_info[:8]
                 center = fitz.Point((x0 + x1) / 2, (y0 + y1) / 2)
                 table_no = next((n for n, box in enumerate(table_boxes) if center in box), None)
+                style = _style_for_rect(style_spans, fitz.Rect(x0, y0, x1, y1))
+                underline, strike = _text_decoration(decorations, x0, y0, x1, y1)
                 all_words_data.append({
                     "text": word_text,
                     "x0": x0, "y0": y0, "x1": x1, "y1": y1,
                     "page_num": page_num,
                     "line_id": (page_num, line_idx),
                     # Keep the PDF's structural identity.  The legacy global
-                    # matcher ignored this information; structured-v2 groups
+                    # matcher ignored this information; structured-v3 groups
                     # words into layout-aware comparison units with it.
                     "block_no": block_no,
                     "block_id": (page_num, block_no),
                     "page_width": page.rect.width,
                     "page_height": page.rect.height,
                     "table_id": ((page_num, table_no) if table_no is not None else None),
+                    **style,
+                    "underline": underline,
+                    "strike": strike,
+                    "alignment": alignment,
+                    "word_gap": round(max(0.0, x0 - previous_x1), 3) if previous_x1 is not None else 0.0,
+                    "line_height": round(y1 - y0, 3),
+                    "paragraph_spacing": block_spacing.get(block_no, 0.0),
                     "unique_id": None,
                     "highlight_color": None,
                 })
+                previous_x1 = x1
     if dehyphenate:
         all_words_data = _join_hyphenated(all_words_data)
     return all_words_data
@@ -792,6 +939,7 @@ def apply_annotations_to_pdf_pages(pdf_document, words_data):
         "green": (0.0, 1.0, 0.0),
         "blue": (0.0, 0.5, 1.0),
         "orange": (1.0, 0.6, 0.0),
+        "purple": (0.48, 0.34, 0.72),
     }
     for page_num in range(pdf_document.page_count):
         page = pdf_document.load_page(page_num)
@@ -841,7 +989,7 @@ def align_words(words_data1, words_data2, case_insensitive=False, ignore_quotes=
         }
         opcodes, metadata = align_structured(words_data1, words_data2, options)
         _apply_opcodes(words_data1, words_data2, opcodes)
-        return opcodes, "structured-v2", metadata
+        return opcodes, "structured-v3", metadata
 
     engine_error = None
     if use_git:

@@ -72,7 +72,11 @@ export function initUpload(onJobDone) {
     form.append('ignore_quotes', document.getElementById('opt-quotes').checked);
     form.append('ignore_ligatures', document.getElementById('opt-ligatures').checked);
     form.append('join_hyphenated', document.getElementById('opt-hyphen').checked);
-    form.append('ignore_furniture', document.getElementById('opt-furniture').checked);
+    form.append('ignore_headers', document.getElementById('opt-headers').checked);
+    form.append('ignore_footers', document.getElementById('opt-footers').checked);
+    form.append('ignore_page_numbers', document.getElementById('opt-page-numbers').checked);
+    form.append('ignore_toc', document.getElementById('opt-toc').checked);
+    form.append('compare_formatting', document.getElementById('opt-formatting').checked);
     form.append('semantic_matching', document.getElementById('opt-semantic').checked);
     form.append('ignore_numbers', document.getElementById('opt-numbers').checked);
 

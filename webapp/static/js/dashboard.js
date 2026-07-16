@@ -1,50 +1,33 @@
 /** Change dashboard: summary, filter chips, clickable list, prev/next. */
 
 export class Dashboard {
-  static TYPE_LABELS = { added: 'added', deleted: 'deleted', modified: 'edited', moved: 'moved' };
+  static TYPE_LABELS = { added: 'added', deleted: 'deleted', modified: 'edited', moved: 'moved', formatting: 'formatting' };
 
   constructor(changes, counts, onSelect, meta = {}) {
     this.changes = changes;
+    this.counts = counts;
     this.onSelect = onSelect;         // (changeId) => void
-    this.filter = 'all';
+    this.highlightVisibility = meta.highlightVisibility;
     this.activeId = null;
     this.listEl = document.getElementById('dash-list');
     this.posEl = document.getElementById('change-pos');
 
-    const total = changes.length;
-    const summaryEl = document.getElementById('dash-summary');
-    if (total === 0) {
-      summaryEl.innerHTML =
-        '<span class="all-same">✓ No text differences found</span>';
-    } else {
-      const parts = [];
-      if (counts.added) parts.push(`${counts.added} added`);
-      if (counts.deleted) parts.push(`${counts.deleted} deleted`);
-      if (counts.modified) parts.push(`${counts.modified} edited`);
-      if (counts.moved) parts.push(`${counts.moved} moved`);
-      const words = counts.words_changed
-        ? `<br><span class="summary-words">about ${counts.words_changed} word${counts.words_changed === 1 ? '' : 's'} affected</span>` : '';
-      summaryEl.innerHTML =
-        `<strong>${total}</strong> difference${total === 1 ? '' : 's'} found — ` +
-        parts.join(', ') + words;
-    }
+    this.summaryEl = document.getElementById('dash-summary');
+    this.#renderSummary();
     const nSuppressed = ((meta.suppressed || {}).a || 0) + ((meta.suppressed || {}).b || 0);
     if (nSuppressed) {
       const note = document.createElement('div');
       note.className = 'summary-note';
       note.title = 'Turn off "Ignore repeating headers & footers" in Settings to compare them too';
       note.textContent = `Repeating headers & footers ignored (${nSuppressed} lines)`;
-      summaryEl.append(note);
+      this.summaryEl.append(note);
     }
 
-    for (const chip of document.querySelectorAll('#dash-filters .chip')) {
-      chip.addEventListener('click', () => {
-        document.querySelector('#dash-filters .chip.active')?.classList.remove('active');
-        chip.classList.add('active');
-        this.filter = chip.dataset.filter;
-        this.render();
-      });
-    }
+    this.highlightVisibility?.subscribe(() => {
+      const active = this.changes.find((change) => change.id === this.activeId);
+      if (active && !this.highlightVisibility.isVisible(active.type)) this.activeId = null;
+      this.render();
+    }, { immediate: false });
 
     document.getElementById('btn-prev').addEventListener('click', () => this.step(-1));
     document.getElementById('btn-next').addEventListener('click', () => this.step(1));
@@ -57,10 +40,17 @@ export class Dashboard {
     this.render();
   }
 
+  setChanges(changes, counts = {}) {
+    this.changes = changes;
+    this.counts = counts;
+    if (!changes.some((change) => change.id === this.activeId)) this.activeId = null;
+    this.render();
+  }
+
   get filtered() {
-    return this.filter === 'all'
-      ? this.changes
-      : this.changes.filter((c) => c.type === this.filter);
+    return this.highlightVisibility
+      ? this.changes.filter((change) => this.highlightVisibility.isVisible(change.type))
+      : this.changes;
   }
 
   static pagesLabel(change) {
@@ -95,10 +85,13 @@ export class Dashboard {
       const item = document.createElement('div');
       item.className = 'dash-item' + (change.id === this.activeId ? ' active' : '');
       item.dataset.changeId = change.id;
+      item.dataset.changeType = change.type;
       const label = change.edited ? 'moved & edited' : Dashboard.TYPE_LABELS[change.type] || change.type;
       item.innerHTML =
         `<div class="di-head"><span class="badge badge-${change.type}">${label}</span>` +
-        `<span class="di-pages">${Dashboard.pagesLabel(change)}</span></div>`;
+        `<span class="di-pages">${Dashboard.pagesLabel(change)}</span>` +
+        `<span class="di-status">${change.review_status === 'reclassified' ? '↻ Reclassified' : change.source === 'manual' ? '✎ Manual' : change.review_status === 'ignored' ? '⊘ Ignored' : '◉ Automatic'}</span></div>`;
+      item.classList.toggle('ignored', change.review_status === 'ignored');
       if (change.inline) {
         // old→new preview with the exact changed parts marked
         const diffEl = document.createElement('div');
@@ -121,7 +114,23 @@ export class Dashboard {
       frag.append(item);
     }
     this.listEl.replaceChildren(frag);
+    this.#renderSummary();
     this.#updatePos();
+  }
+
+  #renderSummary() {
+    const total = this.changes.length;
+    if (!total) {
+      this.summaryEl.innerHTML = '<span class="all-same">✓ No active differences</span>';
+      return;
+    }
+    const visible = this.filtered.length;
+    const parts = [];
+    for (const type of ['added', 'deleted', 'modified', 'moved', 'formatting']) {
+      if (this.counts?.[type]) parts.push(`${this.counts[type]} ${Dashboard.TYPE_LABELS[type]}`);
+    }
+    this.summaryEl.innerHTML = `<strong>${visible}</strong> visible of <strong>${total}</strong> total` +
+      (parts.length ? `<br><span class="summary-words">${parts.join(' · ')}</span>` : '');
   }
 
   select(changeId, { scrollList = false, notify = true } = {}) {

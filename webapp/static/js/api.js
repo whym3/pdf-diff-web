@@ -51,6 +51,23 @@ export async function postForm(url, fields) {
   return res;
 }
 
+export async function postJSON(url, body = {}) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  try { payload = await res.json(); } catch { /* response may be empty */ }
+  if (!res.ok) throw new Error(payload?.detail || `Request failed (${res.status})`);
+  return payload;
+}
+
+export async function deleteJSON(url) {
+  const res = await fetch(url, { method: 'DELETE' });
+  if (!res.ok && res.status !== 404) throw new Error(`Delete failed (${res.status})`);
+}
+
 export function pageURL(jobId, side, page, zoomBucket) {
   return `/api/jobs/${jobId}/page/${side}/${page}?zoom=${zoomBucket}`;
 }

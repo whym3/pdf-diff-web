@@ -11,7 +11,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import fitz
 
-from . import config, search
+from . import config, review, search
+from .analysis import (add_standard_metadata, apply_exclusions, attach_formatting_deltas,
+                       build_formatting_changes,
+                       counts_for, detect_document_elements)
 from .change_blocks import build_anchors, build_change_blocks
 from .diff_engine import (
     align_words,
@@ -83,7 +86,8 @@ def create_job() -> str:
     jdir = os.path.join(config.JOBS_DIR, job_id)
     os.makedirs(jdir)
     _write_status(jdir, status="queued", phase="queued", progress=0.0,
-                  error=None, created_at=time.time())
+                  error=None, created_at=time.time(), analysis_revision=1,
+                  saved=False)
     touch(jdir)
     return job_id
 
@@ -110,17 +114,30 @@ def resubmit(job_id: str, options: dict):
     for name in ("upload_a.pdf", "upload_b.pdf"):
         if not os.path.exists(os.path.join(jdir, name)):
             raise KeyError(job_id)
-    shutil.rmtree(os.path.join(jdir, "result"), ignore_errors=True)
+    status = read_status(jdir)
+    analysis_revision = int(status.get("analysis_revision", 1))
+    archive = os.path.join(jdir, "revisions", str(analysis_revision))
+    os.makedirs(archive, exist_ok=True)
+    result_path = os.path.join(jdir, "result")
+    if os.path.isdir(result_path):
+        shutil.move(result_path, os.path.join(archive, "result"))
+    review_path = os.path.join(jdir, "review.json")
+    if os.path.exists(review_path):
+        shutil.move(review_path, os.path.join(archive, "review.json"))
     search.invalidate(jdir)
     _write_status(jdir, status="queued", phase="queued", progress=0.0,
                   error=None, user_message=None, engine_error=None,
-                  options=options)
+                  options=options, analysis_revision=analysis_revision + 1)
     touch(jdir)
     _executor.submit(_run_compare_safe, jdir, options)
 
 
-def delete_job(job_id: str):
-    shutil.rmtree(job_dir(job_id), ignore_errors=True)
+def delete_job(job_id: str, force=False):
+    jdir = job_dir(job_id)
+    if review.load(jdir).get("saved") and not force:
+        return False
+    shutil.rmtree(jdir, ignore_errors=True)
+    return True
 
 
 def _user_error_message(e: Exception) -> str:
@@ -155,12 +172,21 @@ def _run_compare(jdir: str, options: dict):
     ignore_quotes = bool(options.get("ignore_quotes"))
     ignore_numbers = bool(options.get("ignore_numbers"))
     join_hyphenated = bool(options.get("join_hyphenated", True))
-    ignore_furniture = bool(options.get("ignore_furniture", True))
+    if "ignore_furniture" in options:
+        options.setdefault("ignore_headers", bool(options["ignore_furniture"]))
+        options.setdefault("ignore_footers", bool(options["ignore_furniture"]))
+        options.setdefault("ignore_page_numbers", bool(options["ignore_furniture"]))
+    options.setdefault("ignore_headers", True)
+    options.setdefault("ignore_footers", True)
+    options.setdefault("ignore_page_numbers", True)
+    options.setdefault("ignore_toc", False)
+    options.setdefault("compare_formatting", True)
     semantic_matching = bool(options.get("semantic_matching", True))
 
     docs = {}
     words = {}
     manifest = {"zoom_buckets": config.ZOOM_BUCKETS}
+    detected = {}
     for side, progress in (("a", 0.05), ("b", 0.20)):
         _write_status(jdir, status="processing", phase=f"extracting_{side}", progress=progress)
         doc = fitz.open(os.path.join(jdir, f"upload_{side}.pdf"))
@@ -168,6 +194,7 @@ def _run_compare(jdir: str, options: dict):
         # saved below is the geometry every rendered page and rect refers to.
         words[side] = extract_words_with_styles(doc, ignore_ligatures=ignore_ligatures,
                                                 dehyphenate=join_hyphenated)
+        detected[side] = detect_document_elements(words[side], doc)
         doc.save(os.path.join(jdir, f"norm_{side}.pdf"))
         manifest[side] = {
             "page_count": doc.page_count,
@@ -179,18 +206,11 @@ def _run_compare(jdir: str, options: dict):
     if len(words["a"]) + len(words["b"]) < MIN_WORDS_WARNING:
         warning = "The documents contain almost no extractable text (scanned images?). Comparison may be empty."
 
-    # page furniture (repeating headers/footers, page numbers) is excluded
-    # from the comparison; the full word lists still feed text search
     suppressed = {"a": 0, "b": 0}
-    cmp_words = {"a": words["a"], "b": words["b"]}
-    if ignore_furniture:
-        for side in ("a", "b"):
-            heights = [p["h"] for p in manifest[side]["pages"]]
-            furniture = detect_repeating_lines(words[side],
-                                               manifest[side]["page_count"], heights)
-            if furniture:
-                suppressed[side] = len(furniture)
-                cmp_words[side] = [w for w in words[side] if w["line_id"] not in furniture]
+    cmp_words = {}
+    for side in ("a", "b"):
+        cmp_words[side], suppressed[side] = apply_exclusions(
+            words[side], detected[side], options, side)
 
     _write_status(jdir, phase="aligning", progress=0.35,
                   pages={"a": manifest["a"]["page_count"], "b": manifest["b"]["page_count"]})
@@ -210,13 +230,20 @@ def _run_compare(jdir: str, options: dict):
                 "so moved text may appear as deleted and added instead.")
         warning = f"{warning} {note}" if warning else note
         _write_status(jdir, engine_error=(engine_info or "")[:500])
-    if engine == "structured-v2" and semantic_matching and not engine_info.get("semantic_available"):
+    if engine == "structured-v3" and semantic_matching and not engine_info.get("semantic_available"):
         note = ("Semantic passage matching was unavailable; layout-aware deterministic "
                 "comparison was used instead.")
         warning = f"{warning} {note}" if warning else note
 
     _write_status(jdir, phase="building_results", progress=0.70)
     changes, counts = build_change_blocks(cmp_words["a"], cmp_words["b"], opcodes, options)
+    add_standard_metadata(changes)
+    if options.get("compare_formatting", True):
+        attach_formatting_deltas(changes, cmp_words["a"], cmp_words["b"])
+        changes.extend(build_formatting_changes(cmp_words["a"], cmp_words["b"], changes))
+    for number, change in enumerate(changes):
+        change["id"] = f"chg-{number}"
+    counts = counts_for(changes, counts.get("words_changed", 0))
     emph = {side: compute_emph_rects(docs[side], cmp_words[side]) for side in ("a", "b")}
     anchors_a, anchors_b = build_anchors(cmp_words["a"], cmp_words["b"])
 
@@ -232,11 +259,22 @@ def _run_compare(jdir: str, options: dict):
     dump("manifest.json", manifest)
     semantic_model = engine_info.get("semantic_model") if isinstance(engine_info, dict) else None
     semantic_available = bool(engine_info.get("semantic_available")) if isinstance(engine_info, dict) else False
+    detected_payload = {
+        side: {
+            "toc_pages": detected[side]["toc_pages"],
+            "toc_confidence": detected[side]["toc_confidence"],
+            "headers": len(detected[side]["headers"]),
+            "footers": len(detected[side]["footers"]),
+            "page_numbers": len(detected[side]["page_numbers"]),
+        } for side in ("a", "b")
+    }
     dump("changes.json", {"changes": changes, "counts": counts,
                           "engine": engine, "warning": warning,
                           "semantic_model": semantic_model,
                           "semantic_available": semantic_available,
-                          "emph": emph, "suppressed": suppressed})
+                          "emph": emph, "suppressed": suppressed,
+                          "detected_elements": detected_payload,
+                          "analysis_revision": read_status(jdir).get("analysis_revision", 1)})
     dump("anchors_a.json", anchors_a)
     dump("anchors_b.json", anchors_b)
     for side in ("a", "b"):
@@ -251,7 +289,8 @@ def _run_compare(jdir: str, options: dict):
     _write_status(jdir, status="done", phase="done", progress=1.0,
                   engine=engine, warning=warning,
                   semantic_model=semantic_model,
-                  semantic_available=semantic_available)
+                  semantic_available=semantic_available,
+                  analysis_revision=read_status(jdir).get("analysis_revision", 1))
 
 
 def sweep_expired():
@@ -261,6 +300,8 @@ def sweep_expired():
     now = time.time()
     for entry in os.scandir(config.JOBS_DIR):
         if not entry.is_dir():
+            continue
+        if review.load(entry.path).get("saved"):
             continue
         marker = os.path.join(entry.path, "touched")
         try:
