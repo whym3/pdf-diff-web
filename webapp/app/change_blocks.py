@@ -238,6 +238,47 @@ def _pair_moved_blocks(blocks, words_a, words_b, norm):
     return removed
 
 
+def _pair_structured_moves(blocks, words_a, words_b, norm):
+    """Pair structured-v2 move sides by their explicit reciprocal id.
+
+    Unlike git color-moved, this also works when a passage was rewritten so
+    heavily that it has few exact equal words left.
+    """
+    by_pair = {}
+    for block in blocks:
+        for pair_id in block.get("_move_pair_ids", ()):
+            by_pair.setdefault(pair_id, []).append(block)
+    removed = set()
+    for pair_id, candidates in by_pair.items():
+        outs = [b for b in candidates if b.get("moved_side") == "a"]
+        ins = [b for b in candidates if b.get("moved_side") == "b"]
+        if not outs or not ins:
+            continue
+        out, target = outs[0], ins[0]
+        wa = words_a[slice(*out["_a_range"])]
+        wb = words_b[slice(*target["_b_range"])]
+        if not wa or not wb:
+            continue
+        target["a"] = _side_payload(wa)
+        target["text_a"] = _full_text(wa)
+        target["anchor_a"] = {"page": wa[0]["page_num"], "y": round(wa[0]["y0"], 2)}
+        target["_a_range"] = out["_a_range"]
+        target["match_method"] = next(
+            (w.get("match_method") for w in wb + wa if w.get("match_method")),
+            "moved_exact",
+        )
+        target["match_confidence"] = min(
+            (float(w.get("match_confidence", 1.0)) for w in wb + wa), default=1.0)
+        different = [norm(w["text"]) for w in wa] != [norm(w["text"]) for w in wb]
+        if different:
+            target["edited"] = True
+            target["inline"] = _inline_runs(wa, wb, norm)
+        for w in wa + wb:
+            w["highlight_color"] = "blue"
+        removed.update(b["id"] for b in outs)
+    return removed
+
+
 def _pair_edited_moves(blocks, words_a, words_b, norm):
     """
     Text that was moved AND slightly edited fails the exact-content move
@@ -356,16 +397,30 @@ def build_change_blocks(words_a, words_b, opcodes, options=None):
             "anchor_b": _anchor_near(words_b, entry["b_range"][0] - 1),
             "_a_range": entry["a_range"],
             "_b_range": entry["b_range"],
+            "_move_pair_ids": sorted({w.get("move_pair_id") for w in wa + wb
+                                      if w.get("move_pair_id")}),
+            "match_method": next((w.get("match_method") for w in wa + wb
+                                  if w.get("match_method")), "ordered"),
+            "match_confidence": min((float(w.get("match_confidence", 1.0))
+                                     for w in wa + wb), default=1.0),
         }
         if btype == "modified":
             block["inline"] = _inline_runs(wa, wb, norm)
         blocks.append(block)
 
+    consumed = _pair_structured_moves(blocks, words_a, words_b, norm)
+    blocks = [b for b in blocks if b["id"] not in consumed]
+
     consumed = _pair_moved_blocks(blocks, words_a, words_b, norm)
     blocks = [b for b in blocks if b["id"] not in consumed]
 
-    merged_away = _pair_edited_moves(blocks, words_a, words_b, norm)
-    blocks = [b for b in blocks if b["id"] not in merged_away]
+    # structured-v2 already performs reciprocal, ambiguity-aware moved-edit
+    # matching. The legacy similarity pass is intentionally disabled there;
+    # otherwise it can re-introduce the exact repeated-snippet false moves
+    # that the structured engine rejected.
+    if not any("region_type" in w for w in words_a + words_b):
+        merged_away = _pair_edited_moves(blocks, words_a, words_b, norm)
+        blocks = [b for b in blocks if b["id"] not in merged_away]
 
     counts = {"added": 0, "deleted": 0, "modified": 0, "moved": 0, "words_changed": 0}
     changes = []
@@ -374,6 +429,7 @@ def build_change_blocks(words_a, words_b, opcodes, options=None):
         nb = block["_b_range"][1] - block["_b_range"][0]
         counts["words_changed"] += max(na, nb)
         block.pop("moved_side", None)
+        block.pop("_move_pair_ids", None)
         block.pop("_a_range", None)
         block.pop("_b_range", None)
         block["id"] = f"chg-{n}"

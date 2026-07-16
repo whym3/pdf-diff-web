@@ -186,6 +186,20 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
             words_data = page.get_text("words", flags=0)
         else:
             words_data = page.get_text("words")
+        table_boxes = []
+        try:
+            # find_tables() is deliberately gated: running its geometric
+            # detector on every prose-only page dominates 400-500 page jobs.
+            # Ruled tables expose multiple vector drawing paths, while plain
+            # text pages normally expose none.
+            drawings = page.get_drawings()
+            if len(drawings) >= 4:
+                table_boxes = [fitz.Rect(table.bbox) for table in page.find_tables().tables]
+        except Exception:
+            # Vector-free and unusually complex pages may not support table
+            # discovery. Structured-v2 falls back to conservative line/column
+            # heuristics in that case.
+            table_boxes = []
         top_left_in_block = dict()
         block_boxes = dict()
 
@@ -238,12 +252,22 @@ def extract_words_with_styles(pdf_document, ignore_ligatures=False, dehyphenate=
         for line_idx, line_group in enumerate(grouped_lines):
             line_group['words'].sort(key=lambda w: w[0])
             for word_info in line_group['words']:
-                x0, y0, x1, y1, word_text, _, _, _ = word_info[:8]
+                x0, y0, x1, y1, word_text, block_no, _, _ = word_info[:8]
+                center = fitz.Point((x0 + x1) / 2, (y0 + y1) / 2)
+                table_no = next((n for n, box in enumerate(table_boxes) if center in box), None)
                 all_words_data.append({
                     "text": word_text,
                     "x0": x0, "y0": y0, "x1": x1, "y1": y1,
                     "page_num": page_num,
                     "line_id": (page_num, line_idx),
+                    # Keep the PDF's structural identity.  The legacy global
+                    # matcher ignored this information; structured-v2 groups
+                    # words into layout-aware comparison units with it.
+                    "block_no": block_no,
+                    "block_id": (page_num, block_no),
+                    "page_width": page.rect.width,
+                    "page_height": page.rect.height,
+                    "table_id": ((page_num, table_no) if table_no is not None else None),
                     "unique_id": None,
                     "highlight_color": None,
                 })
@@ -272,6 +296,7 @@ def detect_repeating_lines(words, page_count, page_heights):
 
     sigs = {}
     sig_pages = defaultdict(set)
+    margin_pos_pages = defaultdict(set)
     for lid, ws in lines.items():
         text = " ".join(norm_token(w["text"], case_insensitive=True) for w in ws)
         text = re.sub(r"\d+", "#", text)
@@ -280,9 +305,27 @@ def detect_repeating_lines(words, page_count, page_heights):
                int(min(w["x0"] for w in ws) // 40))
         sigs[lid] = sig
         sig_pages[sig].add(lid[0])
+        page_h = page_heights[lid[0]] or 1
+        y_mid = (min(w["y0"] for w in ws) + max(w["y1"] for w in ws)) / 2
+        if y_mid <= 0.07 * page_h or y_mid >= 0.93 * page_h:
+            lane = "top" if y_mid <= 0.07 * page_h else "bottom"
+            pos_sig = (lane, int(y_mid // 8), int(min(w["x0"] for w in ws) // 40))
+            margin_pos_pages[pos_sig].add(lid[0])
 
     threshold = max(3, FURNITURE_PAGE_SHARE * page_count)
     furniture = {lid for lid, sig in sigs.items() if len(sig_pages[sig]) > threshold}
+    # Revision-dependent running headers may have different text while
+    # occupying the same physical slot on almost every page. Their repeated
+    # margin position is sufficient evidence when furniture suppression is
+    # explicitly enabled.
+    for lid, ws in lines.items():
+        page_h = page_heights[lid[0]] or 1
+        y_mid = (min(w["y0"] for w in ws) + max(w["y1"] for w in ws)) / 2
+        if y_mid <= 0.07 * page_h or y_mid >= 0.93 * page_h:
+            lane = "top" if y_mid <= 0.07 * page_h else "bottom"
+            pos_sig = (lane, int(y_mid // 8), int(min(w["x0"] for w in ws) // 40))
+            if len(margin_pos_pages[pos_sig]) > threshold:
+                furniture.add(lid)
 
     for lid, ws in lines.items():
         if lid in furniture or len(ws) > 5:
@@ -780,13 +823,26 @@ def apply_annotations_to_pdf_pages(pdf_document, words_data):
 
 
 def align_words(words_data1, words_data2, case_insensitive=False, ignore_quotes=False,
-                ignore_numbers=False, use_git=True):
+                ignore_numbers=False, use_git=True, engine="structured",
+                semantic_matching=True):
     """
     Aligns the two word sequences, preferring git (move detection) and
     falling back to difflib on any git failure.
     Returns (opcodes, engine_used, engine_error) where engine_error is the
     git failure text when the difflib fallback had to be used.
     """
+    if engine == "structured":
+        from .structured_diff import align_structured
+        options = {
+            "case_insensitive": case_insensitive,
+            "ignore_quotes": ignore_quotes,
+            "ignore_numbers": ignore_numbers,
+            "semantic_matching": semantic_matching,
+        }
+        opcodes, metadata = align_structured(words_data1, words_data2, options)
+        _apply_opcodes(words_data1, words_data2, opcodes)
+        return opcodes, "structured-v2", metadata
+
     engine_error = None
     if use_git:
         try:

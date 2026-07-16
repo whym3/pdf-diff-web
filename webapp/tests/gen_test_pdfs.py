@@ -233,6 +233,101 @@ def make_moved_edit(out_dir):
     write_lines_pdf(os.path.join(out_dir, "moved_edit_b.pdf"), [others + moved_edited])
 
 
+def make_repeated_context(out_dir):
+    """The same short headings occur in the TOC and in body sections."""
+    a = [[
+        "Contents",
+        "Important information ................................ 1",
+        "Identification ....................................... 2",
+        "Important information",
+        "This chapter explains the essential safety information for the device.",
+        "Identification",
+        "The document is identified by edition issue date and part number.",
+        "Footer",
+        "The footer contains the company name device type and document edition.",
+    ]]
+    b = [[
+        "Contents",
+        "Important information ................................ 1",
+        "Identification ....................................... 2",
+        "Important information",
+        "How to use the Instructions for Use",
+        "Read this document before operating the medical device for the first time.",
+        "This chapter explains the essential safety information for the device.",
+        "Identification",
+        "The document is identified by edition issue date and part number.",
+        "Footer",
+        "The footer contains the company name device type and document edition.",
+    ]]
+    write_pdf(os.path.join(out_dir, "repeated_context_a.pdf"), a)
+    write_pdf(os.path.join(out_dir, "repeated_context_b.pdf"), b)
+
+
+def make_semantic_move(out_dir):
+    old = "Always disconnect the power supply before opening the device to prevent electric shock."
+    rewritten = "Always unplug the power source prior to opening the equipment to avoid electrical shock."
+    stable = [
+        "Introduction text remains in its original position with enough distinctive words for alignment.",
+        "Operating instructions remain unchanged and provide another reliable structural document anchor.",
+        "Cleaning instructions also remain unchanged in their original section of this document.",
+    ]
+    write_pdf(os.path.join(out_dir, "semantic_move_a.pdf"), [[old] + stable])
+    write_pdf(os.path.join(out_dir, "semantic_move_b.pdf"), [stable + [rewritten]])
+
+
+def make_block_split(out_dir):
+    whole = ("A paragraph can be split into multiple PDF blocks while every visible word "
+             "and its intended reading order remain exactly the same for the reviewer.")
+    first = "A paragraph can be split into multiple PDF blocks while every visible word"
+    second = "and its intended reading order remain exactly the same for the reviewer."
+    write_pdf(os.path.join(out_dir, "block_split_a.pdf"), [[whole]])
+    write_pdf(os.path.join(out_dir, "block_split_b.pdf"), [[first, second]])
+
+
+def _write_table_pdf(path, rows):
+    doc = fitz.open()
+    page = doc.new_page()
+    x = [50, 270, 360, 450, 540]
+    y0, row_h = 90, 28
+    for n in range(len(rows) + 1):
+        y = y0 + n * row_h
+        page.draw_line((x[0], y), (x[-1], y), color=(0, 0, 0), width=0.7)
+    for xx in x:
+        page.draw_line((xx, y0), (xx, y0 + len(rows) * row_h), color=(0, 0, 0), width=0.7)
+    for r, cells in enumerate(rows):
+        for c, value in enumerate(cells):
+            page.insert_text((x[c] + 4, y0 + r * row_h + 18), value, fontsize=9)
+    doc.save(path)
+    doc.close()
+
+
+def make_table_guardrails(out_dir):
+    a = [
+        ["Characteristic", "Low", "Nominal", "High"],
+        ["Clearance", "200", "300", "400"],
+        ["Flow rate", "200", "300", "400"],
+        ["Maximum pressure", "3", "3", "3"],
+    ]
+    b = [
+        ["Characteristic", "Low", "Nominal", "High"],
+        ["Clearance", "200", "300", "400"],
+        ["Patient weight", "20", "30", "40"],
+        ["Flow rate", "200", "300", "400"],
+        ["Maximum pressure", "3", "3", "3"],
+    ]
+    _write_table_pdf(os.path.join(out_dir, "table_guard_a.pdf"), a)
+    _write_table_pdf(os.path.join(out_dir, "table_guard_b.pdf"), b)
+
+
+def make_ambiguous_duplicate(out_dir):
+    repeated = ("This standard safety statement is intentionally repeated with enough words "
+                "to qualify as a move candidate but it has no unique structural identity.")
+    first = "First unique section anchor remains fixed in this document location."
+    second = "Second unique section anchor also remains fixed in this document location."
+    write_pdf(os.path.join(out_dir, "ambiguous_duplicate_a.pdf"), [[repeated, first, second, repeated]])
+    write_pdf(os.path.join(out_dir, "ambiguous_duplicate_b.pdf"), [[first, repeated, second]])
+
+
 def make_fixtures(out_dir):
     make_identical(out_dir)
     make_unicode(out_dir)
@@ -241,6 +336,11 @@ def make_fixtures(out_dir):
     make_numbers(out_dir)
     make_columns(out_dir)
     make_moved_edit(out_dir)
+    make_repeated_context(out_dir)
+    make_semantic_move(out_dir)
+    make_block_split(out_dir)
+    make_table_guardrails(out_dir)
+    make_ambiguous_duplicate(out_dir)
     make_small(out_dir)
     print("fixture pairs written:", out_dir)
 

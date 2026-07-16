@@ -15,7 +15,7 @@ Build from the webapp directory:
 from PyInstaller.utils.hooks import collect_submodules
 
 # uvicorn selects loop/protocol implementations by string at runtime
-hiddenimports = collect_submodules("uvicorn")
+hiddenimports = collect_submodules("uvicorn") + collect_submodules("onnxruntime") + collect_submodules("tokenizers")
 
 a = Analysis(
     ["launcher.py"],
@@ -24,6 +24,7 @@ a = Analysis(
     datas=[
         ("static", "static"),
         ("git", "git"),
+        ("app/models", "app/models"),
     ],
     hiddenimports=hiddenimports,
     excludes=["tkinter"],

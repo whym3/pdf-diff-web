@@ -7,6 +7,9 @@ MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
 JOB_TTL_S = int(os.environ.get("JOB_TTL_S", "7200"))
 MAX_WORKERS = int(os.environ.get("MAX_WORKERS", "2"))
 FORCE_DIFFLIB = os.environ.get("FORCE_DIFFLIB", "") in ("1", "true", "yes")
+DIFF_ENGINE = os.environ.get("DIFF_ENGINE", "structured").strip().lower()
+if DIFF_ENGINE not in ("structured", "legacy"):
+    DIFF_ENGINE = "structured"
 
 # Server render scales. The PNG for bucket z is rendered at z * BASE_RENDER_SCALE
 # times the page's point size, so bucket 1.0 ≈ 108 DPI.

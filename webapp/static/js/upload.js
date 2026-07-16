@@ -73,6 +73,7 @@ export function initUpload(onJobDone) {
     form.append('ignore_ligatures', document.getElementById('opt-ligatures').checked);
     form.append('join_hyphenated', document.getElementById('opt-hyphen').checked);
     form.append('ignore_furniture', document.getElementById('opt-furniture').checked);
+    form.append('semantic_matching', document.getElementById('opt-semantic').checked);
     form.append('ignore_numbers', document.getElementById('opt-numbers').checked);
 
     try {

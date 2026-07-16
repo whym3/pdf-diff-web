@@ -156,6 +156,7 @@ def _run_compare(jdir: str, options: dict):
     ignore_numbers = bool(options.get("ignore_numbers"))
     join_hyphenated = bool(options.get("join_hyphenated", True))
     ignore_furniture = bool(options.get("ignore_furniture", True))
+    semantic_matching = bool(options.get("semantic_matching", True))
 
     docs = {}
     words = {}
@@ -193,17 +194,26 @@ def _run_compare(jdir: str, options: dict):
 
     _write_status(jdir, phase="aligning", progress=0.35,
                   pages={"a": manifest["a"]["page_count"], "b": manifest["b"]["page_count"]})
-    git_expected = _git_usable and not config.FORCE_DIFFLIB
-    opcodes, engine, engine_error = align_words(cmp_words["a"], cmp_words["b"],
-                                                case_insensitive=case_insensitive,
-                                                ignore_quotes=ignore_quotes,
-                                                ignore_numbers=ignore_numbers,
-                                                use_git=git_expected)
+    legacy = config.DIFF_ENGINE == "legacy"
+    git_expected = legacy and _git_usable and not config.FORCE_DIFFLIB
+    opcodes, engine, engine_info = align_words(
+        cmp_words["a"], cmp_words["b"],
+        case_insensitive=case_insensitive,
+        ignore_quotes=ignore_quotes,
+        ignore_numbers=ignore_numbers,
+        use_git=git_expected,
+        engine="legacy" if legacy else "structured",
+        semantic_matching=semantic_matching,
+    )
     if engine == "difflib" and git_expected:
         note = ("Precise move detection was unavailable for this comparison, "
                 "so moved text may appear as deleted and added instead.")
         warning = f"{warning} {note}" if warning else note
-        _write_status(jdir, engine_error=(engine_error or "")[:500])
+        _write_status(jdir, engine_error=(engine_info or "")[:500])
+    if engine == "structured-v2" and semantic_matching and not engine_info.get("semantic_available"):
+        note = ("Semantic passage matching was unavailable; layout-aware deterministic "
+                "comparison was used instead.")
+        warning = f"{warning} {note}" if warning else note
 
     _write_status(jdir, phase="building_results", progress=0.70)
     changes, counts = build_change_blocks(cmp_words["a"], cmp_words["b"], opcodes, options)
@@ -220,8 +230,12 @@ def _run_compare(jdir: str, options: dict):
         os.replace(tmp, os.path.join(result_dir, name))
 
     dump("manifest.json", manifest)
+    semantic_model = engine_info.get("semantic_model") if isinstance(engine_info, dict) else None
+    semantic_available = bool(engine_info.get("semantic_available")) if isinstance(engine_info, dict) else False
     dump("changes.json", {"changes": changes, "counts": counts,
                           "engine": engine, "warning": warning,
+                          "semantic_model": semantic_model,
+                          "semantic_available": semantic_available,
                           "emph": emph, "suppressed": suppressed})
     dump("anchors_a.json", anchors_a)
     dump("anchors_b.json", anchors_b)
@@ -235,7 +249,9 @@ def _run_compare(jdir: str, options: dict):
         docs[side].close()
 
     _write_status(jdir, status="done", phase="done", progress=1.0,
-                  engine=engine, warning=warning)
+                  engine=engine, warning=warning,
+                  semantic_model=semantic_model,
+                  semantic_available=semantic_available)
 
 
 def sweep_expired():

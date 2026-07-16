@@ -26,9 +26,11 @@ and is distributed under the same license, see `../LICENSE`).
 - Text search (Ctrl+F) finds phrases in both PDFs and jumps between matches.
 - The change list can be exported as an Excel file (toolbar → Excel).
 - Light/dark theme toggle (bottom-right), remembered across sessions.
-- Comparison uses `git diff --no-index --diff-algorithm=histogram
-  --color-moved` under the hood (bundled in the Docker image), with a
-  difflib fallback.
+- Comparison uses the layout-aware `structured-v2` engine. It aligns PDF
+  blocks with their surrounding context before doing word-level diffs and
+  uses a bundled local MiniLM ONNX model only to pair moved-and-edited
+  passages. No document text leaves the app. The former Git engine is kept
+  only as an explicit rollback option.
 
 ## Run
 
@@ -46,7 +48,8 @@ Open http://localhost:8000
 | `MAX_UPLOAD_MB` | 200     | Per-file upload limit                     |
 | `JOB_TTL_S`     | 7200    | Idle seconds before a job's data is wiped |
 | `MAX_WORKERS`   | 2       | Concurrent comparisons                    |
-| `FORCE_DIFFLIB` | (unset) | Set to `1` to disable the git engine      |
+| `FORCE_DIFFLIB` | (unset) | Legacy mode only: disable the Git matcher |
+| `DIFF_ENGINE`   | structured | Use `legacy` only for rollback/testing |
 
 Job data lives in a tmpfs (`/data`) and disappears when the container stops.
 For low-RAM hosts switch the compose file to the named-volume variant
@@ -60,8 +63,8 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-`git` must be on PATH for move detection; otherwise the app falls back to
-difflib automatically.
+The structured engine does not require Git. With `DIFF_ENGINE=legacy`, Git
+must be on `PATH` or that legacy mode falls back to difflib.
 
 ## Building the standalone Windows exe
 

@@ -156,6 +156,7 @@ async function startViewer(jobId) {
     'set-ligatures': 'ignore_ligatures',
     'set-hyphen': 'join_hyphenated',
     'set-furniture': 'ignore_furniture',
+    'set-semantic': 'semantic_matching',
     'set-numbers': 'ignore_numbers',
   };
   document.getElementById('btn-settings').addEventListener('click', async () => {

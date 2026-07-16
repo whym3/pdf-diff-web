@@ -18,6 +18,7 @@ import fitz
 
 import gen_test_pdfs as gen
 from app import diff_engine
+from app import structured_diff
 from app.change_blocks import build_change_blocks
 from app.diff_engine import (
     align_words,
@@ -67,7 +68,8 @@ def run_pipeline(path_a, path_b, options=None, use_git=None):
         case_insensitive=bool(options.get("case_insensitive")),
         ignore_quotes=bool(options.get("ignore_quotes")),
         ignore_numbers=bool(options.get("ignore_numbers")),
-        use_git=GIT_OK if use_git is None else use_git)
+        use_git=GIT_OK if use_git is None else use_git,
+        semantic_matching=bool(options.get("semantic_matching", True)))
     changes, counts = build_change_blocks(cmp_words["a"], cmp_words["b"], opcodes, options)
     emph = {side: compute_emph_rects(docs[side], cmp_words[side]) for side in ("a", "b")}
     for side in ("a", "b"):
@@ -124,6 +126,7 @@ def test_small_pair(fx):
     changes, counts = res["changes"], res["counts"]
     check("small pair detects changes", len(changes) > 0, f"{len(changes)}")
     check("small pair counts words", counts["words_changed"] > 0, str(counts))
+    check("small pair detects the exact paragraph move", counts["moved"] == 1, str(counts))
 
 
 def test_inline_diff(fx):
@@ -192,6 +195,8 @@ def test_furniture(fx):
     check("suppression off shows header/page-number noise (documented)",
           len(off["changes"]) > len(on["changes"]),
           f"off={len(off['changes'])} on={len(on['changes'])}")
+    check("enabled furniture stays out of body move matching",
+          off["counts"]["moved"] == 0, str(off["counts"]))
 
 
 def test_emph_rects(fx):
@@ -238,6 +243,77 @@ def test_moved_and_edited(fx):
           and any(chg for _, chg in moved[0]["inline"]["b"]))
 
 
+def test_repeated_context(fx):
+    res = run_pipeline(fx("repeated_context_a.pdf"), fx("repeated_context_b.pdf"),
+                       options={"semantic_matching": False})
+    check("repeated TOC/body headings are not false moves",
+          res["counts"]["moved"] == 0,
+          f"{[(c['type'], c['snippet'][:45]) for c in res['changes']]}")
+    changed = " ".join(c["text_b"] for c in res["changes"])
+    check("inserted contextual content is still reported",
+          "How to use" in changed and "first time" in changed, changed[:160])
+
+
+def test_block_split(fx):
+    res = run_pipeline(fx("block_split_a.pdf"), fx("block_split_b.pdf"),
+                       options={"semantic_matching": False})
+    check("one-to-many PDF block split produces no change",
+          len(res["changes"]) == 0,
+          f"{[(c['type'], c['snippet']) for c in res['changes']]}")
+
+
+def test_semantic_move(fx):
+    res = run_pipeline(fx("semantic_move_a.pdf"), fx("semantic_move_b.pdf"),
+                       options={"semantic_matching": True})
+    moved = [c for c in res["changes"] if c["type"] == "moved"]
+    check("semantic rewrite is paired as moved and edited",
+          len(moved) == 1 and moved[0].get("edited")
+          and moved[0].get("match_method") == "moved_semantic",
+          f"{[(c['type'], c.get('match_method'), c.get('match_confidence')) for c in res['changes']]}")
+    check("semantic pairing preserves exact inline edits",
+          bool(moved and moved[0].get("inline")
+               and any(changed for _, changed in moved[0]["inline"]["a"])
+               and any(changed for _, changed in moved[0]["inline"]["b"])))
+
+
+def test_semantic_unavailable_fallback(fx):
+    class Unavailable:
+        available = False
+        error = "test model load failure"
+
+    original = structured_diff._SEMANTIC
+    structured_diff._SEMANTIC = Unavailable()
+    try:
+        res = run_pipeline(fx("semantic_move_a.pdf"), fx("semantic_move_b.pdf"),
+                           options={"semantic_matching": True})
+    finally:
+        structured_diff._SEMANTIC = original
+    info = res["engine_error"]
+    check("missing semantic runtime falls back without failing comparison",
+          res["engine"] == "structured-v2" and isinstance(info, dict)
+          and not info["semantic_available"] and len(res["changes"]) > 0,
+          str(info))
+
+
+def test_table_guardrails(fx):
+    res = run_pipeline(fx("table_guard_a.pdf"), fx("table_guard_b.pdf"),
+                       options={"semantic_matching": True})
+    check("repeated table values are never classified as moved",
+          res["counts"]["moved"] == 0,
+          f"{[(c['type'], c['snippet']) for c in res['changes']]}")
+    check("inserted table row remains visible",
+          any("Patient weight" in c["text_b"] for c in res["changes"]),
+          f"{[(c['type'], c['text_b']) for c in res['changes']]}")
+
+
+def test_ambiguous_duplicate(fx):
+    res = run_pipeline(fx("ambiguous_duplicate_a.pdf"), fx("ambiguous_duplicate_b.pdf"),
+                       options={"semantic_matching": True})
+    check("ambiguous duplicate passages are not guessed as moves",
+          res["counts"]["moved"] == 0,
+          f"{[(c['type'], c['snippet'][:55]) for c in res['changes']]}")
+
+
 def test_monotonic_alignment():
     pairs = diff_engine._monotonic_alignment([0.8], [0.1, 0.75])
     check("position pairing picks the nearest copy", pairs == [(0, 1)], str(pairs))
@@ -251,7 +327,7 @@ def test_difflib_fallback_reports_error():
     orig = diff_engine.align_words_with_git_diff
     diff_engine.align_words_with_git_diff = _raise_git_error
     try:
-        opcodes, engine, err = align_words(a, b, use_git=True)
+        opcodes, engine, err = align_words(a, b, use_git=True, engine="legacy")
     finally:
         diff_engine.align_words_with_git_diff = orig
     check("difflib fallback reports engine + error",
@@ -281,6 +357,12 @@ def main():
     test_html_report(fx)
     test_columns(fx)
     test_moved_and_edited(fx)
+    test_repeated_context(fx)
+    test_block_split(fx)
+    test_semantic_move(fx)
+    test_semantic_unavailable_fallback(fx)
+    test_table_guardrails(fx)
+    test_ambiguous_duplicate(fx)
     test_monotonic_alignment()
     test_difflib_fallback_reports_error()
 
